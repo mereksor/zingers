@@ -13,11 +13,70 @@ export const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io({
   reconnectionDelayMax: 2000,
 });
 
-// A phone that was locked or switched to another app often comes back with a dead
-// connection and would otherwise wait out a retry timer before noticing.
-if (typeof document !== 'undefined') {
+const CHECK_TIMEOUT_MS = 2000;
+const ACTION_TIMEOUT_MS = 2500;
+
+/** Drops the current connection and opens a fresh one. The page rejoins by itself on connect. */
+export function forceReconnect(): void {
+  socket.disconnect();
+  socket.connect();
+}
+
+/**
+ * Proves the connection really works. A phone that was locked or sent to the
+ * background comes back still believing it is connected, when the link is
+ * dead: the page looks normal and every tap goes nowhere. Left alone, it takes
+ * up to 20 seconds to notice by itself.
+ */
+export function verifyConnection(): void {
+  if (!socket.connected) {
+    socket.connect();
+    return;
+  }
+  let alive = false;
+  socket.emit('net:check', () => {
+    alive = true;
+  });
+  setTimeout(() => {
+    if (!alive) forceReconnect();
+  }, CHECK_TIMEOUT_MS);
+}
+
+if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !socket.connected) socket.connect();
+    if (document.visibilityState === 'visible') verifyConnection();
+  });
+  // pageshow covers a page restored from the phone browser's back/forward cache.
+  window.addEventListener('pageshow', verifyConnection);
+  window.addEventListener('online', verifyConnection);
+  window.addEventListener('focus', verifyConnection);
+}
+
+/**
+ * Sends a player action and always reports an outcome. Without the timeout, a
+ * tap on a dead connection gave no feedback at all; now it says so and repairs
+ * the connection so the next tap works.
+ */
+export function sendAction(send: (ack: (problem: string | null) => void) => void, onResult: (problem: string | null) => void): void {
+  if (!socket.connected) {
+    // Do not queue the action: it would be delivered after reconnecting but before
+    // this phone has identified itself again, and the server would reject it.
+    onResult('Reconnecting to the game. Try again in a second.');
+    socket.connect();
+    return;
+  }
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    onResult('That did not go through. Reconnecting, try again in a second.');
+    forceReconnect();
+  }, ACTION_TIMEOUT_MS);
+  send((problem) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    onResult(problem);
   });
 }
 

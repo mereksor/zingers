@@ -172,6 +172,10 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('net:check', (ack) => {
+    if (typeof ack === 'function') ack();
+  });
+
   socket.on('player:start', (ack) => withPlayer(ack, (game, id) => game.start(id)));
   socket.on('player:answer', (req, ack) =>
     withPlayer(ack, (game, id) => game.answer(id, String(req?.promptId ?? ''), String(req?.text ?? ''))),

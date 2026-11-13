@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import type { JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
-import { socket, useGameConnection, useSecondsLeft } from './socket';
+import { sendAction, socket, useGameConnection, useSecondsLeft } from './socket';
+import { useWakeLock } from './wake';
 
 const SESSION_KEY = 'zingers-player';
 const MAX_ANSWER_LENGTH = 80;
@@ -95,7 +96,7 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    socket.emit('player:answer', { promptId: todo.promptId, text }, setError);
+    sendAction((ack) => socket.emit('player:answer', { promptId: todo.promptId, text }, ack), setError);
   };
 
   return (
@@ -143,7 +144,7 @@ function VipButton({ label, event, disabled }: { label: string; event: 'player:s
   return (
     <>
       {error ? <p className="error">{error}</p> : null}
-      <button className="button" disabled={disabled} onClick={() => socket.emit(event, setError)}>
+      <button className="button" disabled={disabled} onClick={() => sendAction((ack) => socket.emit(event, ack), setError)}>
         {label}
       </button>
     </>
@@ -173,12 +174,15 @@ function NameEditor({ current, onRenamed }: { current: string; onRenamed: (name:
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const next = name.trim();
-    socket.emit('player:rename', next, (problem) => {
-      setError(problem);
-      if (problem) return;
-      onRenamed(next);
-      setEditing(false);
-    });
+    sendAction(
+      (ack) => socket.emit('player:rename', next, ack),
+      (problem) => {
+        setError(problem);
+        if (problem) return;
+        onRenamed(next);
+        setEditing(false);
+      },
+    );
   };
 
   return (
@@ -220,7 +224,7 @@ function RestartControl(): ReactElement {
       return;
     }
     setArming(false);
-    socket.emit('room:restart', () => undefined);
+    sendAction((ack) => socket.emit('room:restart', ack), () => undefined);
   };
 
   return (
@@ -232,7 +236,10 @@ function RestartControl(): ReactElement {
 
 function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: PrivateState; onRenamed: (name: string) => void }): ReactElement {
   const me = state.players.find((p) => p.id === priv.playerId);
-  const ignoreAck = (): void => undefined;
+  // Shown above the vote buttons when a tap fails, so a failed vote is never silent.
+  const [voteProblem, setVoteProblem] = useState<string | null>(null);
+  const voteScene = `${state.phase}-${state.round}-${state.matchup?.index ?? ''}`;
+  useEffect(() => setVoteProblem(null), [voteScene]);
 
   switch (state.phase) {
     case 'lobby': {
@@ -270,8 +277,13 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
       return (
         <div className="panel">
           <h2 className="phone-prompt">{state.matchup.prompt}</h2>
+          {voteProblem ? <p className="error">{voteProblem}</p> : null}
           {state.matchup.answers.map((answer, i) => (
-            <button key={i} className={`button vote-button vote-${i}`} onClick={() => socket.emit('player:vote', i, ignoreAck)}>
+            <button
+              key={i}
+              className={`button vote-button vote-${i}`}
+              onClick={() => sendAction((ack) => socket.emit('player:vote', i, ack), setVoteProblem)}
+            >
               {answer.text}
             </button>
           ))}
@@ -287,12 +299,17 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
           <p className="hint">
             {priv.votesLeft} vote{priv.votesLeft === 1 ? '' : 's'} left
           </p>
+          {voteProblem ? <p className="error">{voteProblem}</p> : null}
           {state.final.answers
             .filter((answer) => answer.key !== priv.ownFinalKey && answer.text)
             .map((answer) => {
               const mine = priv.finalVotes.filter((key) => key === answer.key).length;
               return (
-                <button key={answer.key} className="button vote-button" onClick={() => socket.emit('player:finalVote', answer.key, ignoreAck)}>
+                <button
+                  key={answer.key}
+                  className="button vote-button"
+                  onClick={() => sendAction((ack) => socket.emit('player:finalVote', answer.key, ack), setVoteProblem)}
+                >
                   {answer.text}
                   {mine > 0 ? <span className="vote-count">x{mine}</span> : null}
                 </button>
@@ -323,6 +340,7 @@ export function Player(): ReactElement {
   const [session, setSession] = useState<Session | null>(loadSession);
   const [joined, setJoined] = useState(false);
   const [rejoining, setRejoining] = useState(false);
+  useWakeLock();
   const [error, setError] = useState<string | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 

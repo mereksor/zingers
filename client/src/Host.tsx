@@ -4,6 +4,7 @@ import type { PlayerView, PublicState } from '../../shared/types';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 import { narrationSupported, useNarration } from './narrator';
 import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
+import { useWakeLock } from './wake';
 
 const HOST_CODE_KEY = 'zingers-host-code';
 const SOUND_PREF_KEY = 'zingers-sound';
@@ -369,30 +370,6 @@ function RestartButton(): ReactElement {
       {arming ? 'Click again to restart' : 'Restart game'}
     </button>
   );
-}
-
-/** Keeps the TV or laptop from dimming or sleeping while the big screen is up. */
-function useWakeLock(): void {
-  useEffect(() => {
-    let lock: WakeLockSentinel | null = null;
-    const request = (): void => {
-      if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
-      navigator.wakeLock
-        .request('screen')
-        .then((sentinel) => {
-          lock = sentinel;
-        })
-        // Refused on battery saver or without a click yet; the game works either way.
-        .catch(() => undefined);
-    };
-    request();
-    // The browser drops the lock whenever the tab is hidden, so take it again on return.
-    document.addEventListener('visibilitychange', request);
-    return () => {
-      document.removeEventListener('visibilitychange', request);
-      void lock?.release();
-    };
-  }, []);
 }
 
 export function Host(): ReactElement {

@@ -119,6 +119,8 @@ export interface ClientToServerEvents {
   'player:vote': (choice: number, ack: Ack) => void;
   'player:finalVote': (key: string, ack: Ack) => void;
   'player:rename': (name: string, ack: Ack) => void;
+  /** Does nothing but reply, so a client can tell a live connection from a dead one. */
+  'net:check': (ack: () => void) => void;
   /** Back to the lobby from anywhere. Allowed for the big screen and for the VIP. */
   'room:restart': (ack: Ack) => void;
 }

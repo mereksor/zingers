@@ -623,6 +623,13 @@ form.panel {
   overflow-wrap: anywhere;
 }
 
+/* Stops phones from waiting to see if a tap is the start of a double-tap zoom. */
+.button,
+.button-quiet,
+.input {
+  touch-action: manipulation;
+}
+
 .button:active {
   transform: translateY(0.2rem);
   box-shadow: 0 0.1rem 0 #b8901a;
