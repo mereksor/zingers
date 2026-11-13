@@ -34,17 +34,21 @@ export interface Timing {
   finalAnswerMs: number;
   finalVoteMs: number;
   finalResultMs: number;
+  /** How long a dropped player is still waited for before the game moves on without them. */
+  graceMs: number;
 }
 
 export const DEFAULT_TIMING: Timing = {
   answerMs: 90_000,
-  voteMs: 20_000,
+  // Long enough for the narrator to read both answers aloud before people pick.
+  voteMs: 30_000,
   resultMs: 7_000,
   scoresMs: 10_000,
   finalAnswerMs: 75_000,
   // Up to 9 answers to read on a phone, so this gets longer than a head-to-head vote.
   finalVoteMs: 45_000,
   finalResultMs: 15_000,
+  graceMs: 12_000,
 };
 
 interface Player {
@@ -52,6 +56,8 @@ interface Player {
   name: string;
   score: number;
   connected: boolean;
+  /** When the player dropped. Phones blip constantly (screen lock, app switch), so a drop is not treated as leaving right away. */
+  awaySince: number | null;
 }
 
 interface Matchup {
@@ -89,6 +95,7 @@ export class Game {
   private deadline: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private deck: string[] = [];
+  private graceTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(
     readonly code: string,
@@ -109,6 +116,7 @@ export class Game {
       this.players.find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase());
     if (returning) {
       returning.connected = true;
+      returning.awaySince = null;
       this.onChange();
       return { ok: true, playerId: returning.id };
     }
@@ -120,7 +128,7 @@ export class Game {
       return { ok: false, error: 'Someone already has that name.' };
     }
 
-    const player: Player = { id: randomUUID(), name, score: 0, connected: true };
+    const player: Player = { id: randomUUID(), name, score: 0, connected: true, awaySince: null };
     this.players.push(player);
     this.onChange();
     return { ok: true, playerId: player.id };
@@ -130,15 +138,45 @@ export class Game {
     const player = this.players.find((p) => p.id === playerId);
     if (!player) return;
     player.connected = false;
+    player.awaySince = Date.now();
+    this.onChange();
+    // Give them a moment to come back before the game stops waiting for them.
+    const timer = setTimeout(() => {
+      this.graceTimers.delete(timer);
+      this.settleAfterDrop(playerId);
+    }, this.timing.graceMs);
+    this.graceTimers.add(timer);
+  }
+
+  /** Runs once a dropped player's grace period is over and they are still gone. */
+  private settleAfterDrop(playerId: string): void {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player || player.connected) return;
     if (this.phase === 'lobby') {
       this.players = this.players.filter((p) => p.id !== playerId);
+      this.onChange();
+      return;
     }
-    // A dropped player must not stall a phase that was only waiting on them.
+    // A player who is really gone must not stall a phase that was only waiting on them.
     if (this.phase === 'answering' && this.allAnswered()) this.endAnswering();
     else if (this.phase === 'voting' && this.votingDone()) this.resolveMatchup();
     else if (this.phase === 'finalAnswering' && this.allFinalAnswered()) this.endFinalAnswering();
     else if (this.phase === 'finalVoting' && this.finalVotingDone()) this.resolveFinal();
     else this.onChange();
+  }
+
+  rename(playerId: string, rawName: string): string | null {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player) return 'You are not in this game.';
+    if (this.phase !== 'lobby' && this.phase !== 'gameOver') return 'You can change your name between games.';
+    const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
+    if (!name) return 'Enter a name.';
+    if (this.players.some((p) => p.id !== playerId && p.name.toLowerCase() === name.toLowerCase())) {
+      return 'Someone already has that name.';
+    }
+    player.name = name;
+    this.onChange();
+    return null;
   }
 
   hasPlayer(playerId: string): boolean {
@@ -153,8 +191,12 @@ export class Game {
     return (this.players.find((p) => p.connected) ?? this.players[0])?.id ?? null;
   }
 
-  private isConnected(playerId: string): boolean {
-    return this.players.find((p) => p.id === playerId)?.connected ?? false;
+  /** True while the game should still wait on this player: connected, or dropped only moments ago. */
+  private isAwaited(playerId: string): boolean {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player) return false;
+    if (player.connected) return true;
+    return player.awaySince !== null && Date.now() - player.awaySince < this.timing.graceMs;
   }
 
   private addScore(playerId: string, points: number): void {
@@ -167,7 +209,10 @@ export class Game {
   start(byId: string): string | null {
     if (byId !== this.vipId) return 'Only the VIP can start the game.';
     if (this.phase !== 'lobby') return 'The game has already started.';
-    if (this.players.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
+    const present = this.players.filter((p) => p.connected);
+    if (present.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
+    // Anyone whose phone has dropped out of the lobby would only produce blank answers.
+    this.players = present;
 
     for (const p of this.players) p.score = 0;
     // The deck carries over between games in a room, so a rematch gets fresh prompts.
@@ -175,9 +220,13 @@ export class Game {
     return null;
   }
 
-  playAgain(byId: string): string | null {
-    if (byId !== this.vipId) return 'Only the VIP can restart.';
-    if (this.phase !== 'gameOver') return 'The game is not over yet.';
+  /**
+   * Sends everyone back to the lobby from any point in the game. `byId` is a
+   * player (who must be the VIP) or null when the big screen asked.
+   */
+  restart(byId: string | null): string | null {
+    if (byId !== null && byId !== this.vipId) return 'Only the VIP can restart.';
+    if (this.phase === 'lobby') return null;
     this.clearTimer();
     this.players = this.players.filter((p) => p.connected);
     for (const p of this.players) p.score = 0;
@@ -191,6 +240,8 @@ export class Game {
 
   dispose(): void {
     this.clearTimer();
+    for (const timer of this.graceTimers) clearTimeout(timer);
+    this.graceTimers.clear();
   }
 
   private startRound(round: number): void {
@@ -266,7 +317,7 @@ export class Game {
 
   private allAnswered(): boolean {
     return this.matchups.every((m) =>
-      m.authors.every((author, i) => m.answers[i] !== null || !this.isConnected(author)),
+      m.authors.every((author, i) => m.answers[i] !== null || !this.isAwaited(author)),
     );
   }
 
@@ -316,7 +367,7 @@ export class Game {
     const matchup = this.currentMatchup;
     if (!matchup) return true;
     return this.players
-      .filter((p) => p.connected && !matchup.authors.includes(p.id))
+      .filter((p) => this.isAwaited(p.id) && !matchup.authors.includes(p.id))
       .every((p) => matchup.votes.has(p.id));
   }
 
@@ -359,7 +410,7 @@ export class Game {
   private allFinalAnswered(): boolean {
     const final = this.final;
     if (!final) return true;
-    return [...final.answers].every(([id, text]) => text !== null || !this.isConnected(id));
+    return [...final.answers].every(([id, text]) => text !== null || !this.isAwaited(id));
   }
 
   private endFinalAnswering(): void {
@@ -405,7 +456,7 @@ export class Game {
   }
 
   private finalVotingDone(): boolean {
-    return this.players.filter((p) => p.connected).every((p) => this.finalVotesLeft(p.id) === 0);
+    return this.players.filter((p) => this.isAwaited(p.id)).every((p) => this.finalVotesLeft(p.id) === 0);
   }
 
   private finalTally(): Map<string, number> {
@@ -493,6 +544,8 @@ export class Game {
       prompt: m.prompt,
       sweepIndex: reveal ? m.sweepIndex : null,
       forfeit: m.forfeit,
+      votesIn: m.votes.size,
+      voters: this.players.filter((p) => p.connected && !m.authors.includes(p.id)).length,
       answers: m.answers.map((text, i) => {
         const voterIds = [...m.votes].filter(([, choice]) => choice === i).map(([id]) => id);
         return {

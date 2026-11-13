@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import type { JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 
 const SESSION_KEY = 'zingers-player';
 const MAX_ANSWER_LENGTH = 80;
 const MAX_NAME_LENGTH = 12;
+const REJOIN_ATTEMPTS = 6;
+const REJOIN_DELAY_MS = 1500;
 
 interface Session {
   code: string;
@@ -136,7 +138,7 @@ function Waiting({ title, detail }: { title: string; detail?: string }): ReactEl
   );
 }
 
-function VipButton({ label, event, disabled }: { label: string; event: 'player:start' | 'player:playAgain'; disabled?: boolean }): ReactElement {
+function VipButton({ label, event, disabled }: { label: string; event: 'player:start' | 'room:restart'; disabled?: boolean }): ReactElement {
   const [error, setError] = useState<string | null>(null);
   return (
     <>
@@ -148,7 +150,87 @@ function VipButton({ label, event, disabled }: { label: string; event: 'player:s
   );
 }
 
-function PlayerScreen({ state, priv }: { state: PublicState; priv: PrivateState }): ReactElement {
+/** Lets a player change their name. Only shown between games, which is also all the server allows. */
+function NameEditor({ current, onRenamed }: { current: string; onRenamed: (name: string) => void }): ReactElement {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(current);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!editing) {
+    return (
+      <button
+        className="button-quiet"
+        onClick={() => {
+          setName(current);
+          setEditing(true);
+        }}
+      >
+        Change name
+      </button>
+    );
+  }
+
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    const next = name.trim();
+    socket.emit('player:rename', next, (problem) => {
+      setError(problem);
+      if (problem) return;
+      onRenamed(next);
+      setEditing(false);
+    });
+  };
+
+  return (
+    <form onSubmit={submit}>
+      <div className="name-editor">
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value.slice(0, MAX_NAME_LENGTH))}
+          className="input"
+          autoComplete="off"
+          autoFocus
+          // Select the old name so typing replaces it instead of adding to it.
+          onFocus={(e) => e.target.select()}
+          aria-label="New name"
+        />
+        <button className="button" disabled={!name.trim()}>
+          Save
+        </button>
+      </div>
+      {error ? <p className="error">{error}</p> : null}
+    </form>
+  );
+}
+
+/** Mid-game restart for the VIP. Two taps, so a thumb slip cannot end the game. */
+function RestartControl(): ReactElement {
+  const [arming, setArming] = useState(false);
+  const disarm = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (disarm.current) clearTimeout(disarm.current);
+  }, []);
+
+  const tap = (): void => {
+    if (disarm.current) clearTimeout(disarm.current);
+    if (!arming) {
+      setArming(true);
+      disarm.current = setTimeout(() => setArming(false), 4000);
+      return;
+    }
+    setArming(false);
+    socket.emit('room:restart', () => undefined);
+  };
+
+  return (
+    <button className={`button-quiet ${arming ? 'button-quiet-armed' : ''}`} onClick={tap}>
+      {arming ? 'Tap again to restart' : 'Restart game'}
+    </button>
+  );
+}
+
+function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: PrivateState; onRenamed: (name: string) => void }): ReactElement {
   const me = state.players.find((p) => p.id === priv.playerId);
   const ignoreAck = (): void => undefined;
 
@@ -168,6 +250,7 @@ function PlayerScreen({ state, priv }: { state: PublicState; priv: PrivateState 
           ) : (
             <p className="hint">Waiting for the VIP to start</p>
           )}
+          <NameEditor current={me?.name ?? ''} onRenamed={onRenamed} />
         </div>
       );
     }
@@ -223,7 +306,8 @@ function PlayerScreen({ state, priv }: { state: PublicState; priv: PrivateState 
         <div className="panel panel-center">
           <h2 className="phone-prompt">Game over</h2>
           <p className="hint">You scored {(me?.score ?? 0).toLocaleString()}</p>
-          {me?.isVip ? <VipButton label="Play again" event="player:playAgain" /> : null}
+          {me?.isVip ? <VipButton label="Play again" event="room:restart" /> : <p className="hint">Waiting for the VIP to start a new game</p>}
+          <NameEditor current={me?.name ?? ''} onRenamed={onRenamed} />
         </div>
       );
     case 'matchupResult':
@@ -238,23 +322,49 @@ export function Player(): ReactElement {
   const seconds = useSecondsLeft(state);
   const [session, setSession] = useState<Session | null>(loadSession);
   const [joined, setJoined] = useState(false);
+  const [rejoining, setRejoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const join = useCallback((code: string, name: string, playerId: string | null, silent: boolean): void => {
+  const join = useCallback((code: string, name: string, playerId: string | null, silent: boolean, attempt = 0): void => {
+    if (retry.current) clearTimeout(retry.current);
+    if (silent) setRejoining(true);
     socket.emit('player:join', { code, name, playerId }, (result: JoinResult) => {
       if (result.ok) {
         const next: Session = { code: code.trim().toUpperCase(), name: name.trim(), playerId: result.playerId };
         saveSession(next);
         setSession(next);
         setJoined(true);
+        setRejoining(false);
         setError(null);
-      } else {
-        saveSession(null);
-        setSession(null);
-        setJoined(false);
-        // A stale saved session failing is expected, so it should not show an error.
-        setError(silent ? null : result.error);
+        return;
       }
+      // After a server restart the phones often reconnect before the big screen has
+      // reopened the room. Giving up at once used to dump everyone on the join form.
+      if (silent && attempt < REJOIN_ATTEMPTS) {
+        retry.current = setTimeout(() => join(code, name, playerId, true, attempt + 1), REJOIN_DELAY_MS);
+        return;
+      }
+      saveSession(null);
+      setSession(null);
+      setJoined(false);
+      setRejoining(false);
+      // A stale saved session failing is expected, so it should not show an error.
+      setError(silent ? null : result.error);
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (retry.current) clearTimeout(retry.current);
+  }, []);
+
+  const onRenamed = useCallback((name: string): void => {
+    setSession((current) => {
+      if (!current) return current;
+      const next = { ...current, name };
+      // The saved name is what a reconnect sends, so it has to follow the rename.
+      saveSession(next);
+      return next;
     });
   }, []);
 
@@ -298,8 +408,17 @@ export function Player(): ReactElement {
             ) : null}
             <span>{(me?.score ?? 0).toLocaleString()} pts</span>
           </header>
-          <PlayerScreen state={state} priv={priv} />
+          <PlayerScreen state={state} priv={priv} onRenamed={onRenamed} />
+          {me?.isVip && state.phase !== 'lobby' && state.phase !== 'gameOver' ? (
+            <footer className="phone-footer">
+              <RestartControl />
+            </footer>
+          ) : null}
         </>
+      ) : rejoining || joined ? (
+        // Also covers the instant between joining and the first game state arriving,
+        // which used to flash the join form.
+        <Waiting title="Getting you back in..." detail="Hang on a second" />
       ) : (
         <JoinForm onJoin={(code, name) => join(code, name, null, false)} error={error} />
       )}

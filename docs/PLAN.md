@@ -26,6 +26,14 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
   across other players' answers (stacking allowed). Each vote received = 300 points,
   or 150 if the answer dodged its secret word. Words are revealed with the results.
 - Highest score wins. VIP can play again (back to lobby, new players can join).
+- **Restart:** the big screen and the VIP's phone each have a two-step Restart button that
+  returns everyone to the lobby from any point. Players can change their name in the lobby
+  and after a game.
+- **Narrator:** the big screen reads prompts, answers and results aloud using the browser's
+  built-in voices (`client/src/narrator.ts`; the `VoiceEngine` interface is the place to plug
+  in a neural voice model later).
+- **Dropped phones:** a player who disconnects is waited for 12 seconds before the game moves
+  on without them, so a locked screen or Wi-Fi blip does not end a vote early.
 
 ## Architecture
 
@@ -62,5 +70,6 @@ Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> r
 2. A host "announcer" with text-to-speech
 3. Custom prompt packs picked in the lobby, and a prompt-writing screen
 4. Settings in the lobby: timers, rounds, family-friendly filter
-5. Host controls on the big screen (skip, pause, kick)
+5. Host controls on the big screen (skip, pause, kick), and letting latecomers join mid-game
+7. A neural narrator voice (for example Kokoro running in the browser) behind `VoiceEngine`
 6. Undo for final-round votes, and A/B labels on matchup cards

@@ -117,11 +117,21 @@ ol {
   color: var(--ink-soft);
 }
 
+.host-code {
+  margin-left: 0.8em;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
 .host-tools {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 1.2em;
+  gap: 0.6em;
+}
+
+.host-tools .sound-toggle {
+  white-space: nowrap;
 }
 
 .sound-toggle {
@@ -135,6 +145,12 @@ ol {
   background: transparent;
   color: var(--ink-soft);
   cursor: pointer;
+}
+
+.restart-armed {
+  border-color: var(--hot);
+  background: var(--hot);
+  color: #fff;
 }
 
 .sound-toggle:hover {
@@ -784,4 +800,44 @@ form.panel {
 
 .secret-word-used strong {
   color: var(--good);
+}
+
+/* ---- Phone: name change and VIP controls ---- */
+
+.name-editor {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.name-editor .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.name-editor .button {
+  padding: 0.8rem 1.1rem;
+  font-size: 1.1rem;
+}
+
+.button-quiet {
+  font: inherit;
+  font-weight: 800;
+  font-size: 1rem;
+  min-height: 44px;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius);
+  border: 2px solid var(--bg-raised);
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.button-quiet-armed {
+  border-color: var(--hot);
+  color: var(--hot);
+}
+
+.phone-footer {
+  display: flex;
+  justify-content: center;
 }

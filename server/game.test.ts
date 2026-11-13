@@ -42,6 +42,7 @@ describe('Game flow', () => {
     finalAnswerMs: 1000,
     finalVoteMs: 1000,
     finalResultMs: 100,
+    graceMs: 300,
   };
   const prompts = (): string[] => Array.from({ length: 20 }, (_, i) => `Prompt ${i} for {name}`);
 
@@ -137,7 +138,7 @@ describe('Game flow', () => {
     vi.advanceTimersByTime(timing.finalResultMs);
     expect(game.phase).toBe('gameOver');
 
-    expect(game.playAgain(ids[0] as string)).toBeNull();
+    expect(game.restart(ids[0] as string)).toBeNull();
     expect(game.phase).toBe('lobby');
     expect(game.publicState().players.every((p) => p.score === 0)).toBe(true);
   });
@@ -165,7 +166,10 @@ describe('Game flow', () => {
     expect(game.phase).toBe('voting');
     const voter = ids.find((id) => game.privateState(id).canVote) as string;
     game.disconnect(voter);
-    // The only eligible voter left, so the matchup resolves instead of stalling.
+    // A dropped phone is waited for briefly, in case it is only a blip.
+    expect(game.phase).toBe('voting');
+    vi.advanceTimersByTime(timing.graceMs);
+    // Still gone, and they were the only eligible voter, so the matchup resolves instead of stalling.
     expect(game.phase).toBe('matchupResult');
     expect(game.join('whoever', voter)).toEqual({ ok: true, playerId: voter });
   });
@@ -279,6 +283,179 @@ describe('Game flow', () => {
     expect(after.get(second)! - before.get(second)!).toBe(6 * FINAL_POINTS_PER_VOTE);
     const dodger = game.publicState().final?.answers.find((a) => a.authorId === id);
     expect(dodger?.usedWord).toBe(false);
+  });
+});
+
+describe('Dropped phones, restart and rename', () => {
+  const timing: Timing = {
+    answerMs: 1000,
+    voteMs: 1000,
+    resultMs: 100,
+    scoresMs: 100,
+    finalAnswerMs: 1000,
+    finalVoteMs: 1000,
+    finalResultMs: 100,
+    graceMs: 300,
+  };
+  const prompts = (): string[] => Array.from({ length: 30 }, (_, i) => `Prompt ${i}`);
+  const words = (): string[] => ['kazoo', 'llama', 'gravy', 'tuba', 'bagel', 'disco'];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function setup(names: string[]): { game: Game; ids: string[] } {
+    const game = new Game('TEST', () => undefined, timing, prompts, words);
+    const ids = names.map((name) => {
+      const result = game.join(name, null);
+      if (!result.ok) throw new Error(result.error);
+      return result.playerId;
+    });
+    return { game, ids };
+  }
+
+  function answerAll(game: Game, ids: string[]): void {
+    for (const id of ids) for (const todo of game.privateState(id).todo) game.answer(id, todo.promptId, 'x');
+  }
+
+  it('does not end a vote early when a voter blips and comes straight back', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
+    game.start(ids[0] as string);
+    answerAll(game, ids);
+    expect(game.phase).toBe('voting');
+    const [first, second] = ids.filter((id) => game.privateState(id).canVote) as [string, string];
+
+    game.vote(first, 0);
+    game.disconnect(second);
+    // This is the bug this guards against: the vote used to close the instant a phone dropped.
+    expect(game.phase).toBe('voting');
+    vi.advanceTimersByTime(timing.graceMs - 50);
+    expect(game.join('Dee', second)).toEqual({ ok: true, playerId: second });
+    vi.advanceTimersByTime(100);
+    expect(game.phase).toBe('voting');
+    expect(game.privateState(second).canVote).toBe(true);
+    expect(game.vote(second, 1)).toBeNull();
+    expect(game.phase).toBe('matchupResult');
+    expect(game.publicState().matchup?.answers.map((a) => a.votes)).toEqual([1, 1]);
+  });
+
+  it('does not end answering early when a player blips', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    const slow = ids[2] as string;
+    answerAll(game, ids.slice(0, 2));
+    game.disconnect(slow);
+    expect(game.phase).toBe('answering');
+    game.join('Cy', slow);
+    vi.advanceTimersByTime(timing.graceMs + 50);
+    expect(game.phase).toBe('answering');
+    answerAll(game, [slow]);
+    expect(game.phase).toBe('voting');
+  });
+
+  it('keeps a lobby seat through a blip but frees it if the player stays gone', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.disconnect(ids[1] as string);
+    expect(game.publicState().players).toHaveLength(3);
+    vi.advanceTimersByTime(timing.graceMs);
+    expect(game.publicState().players.map((p) => p.name)).toEqual(['Ann', 'Cy']);
+  });
+
+  it('restarts from the middle of a game and keeps the players', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    answerAll(game, ids);
+    expect(game.restart(ids[1] as string)).toMatch(/VIP/);
+    // null = the big screen asked.
+    expect(game.restart(null)).toBeNull();
+    expect(game.phase).toBe('lobby');
+    expect(game.publicState().players.map((p) => p.name)).toEqual(['Ann', 'Bo', 'Cy']);
+    expect(game.publicState().msLeft).toBeNull();
+    // No leftover timer from the abandoned game may fire into the new lobby.
+    vi.advanceTimersByTime(60_000);
+    expect(game.phase).toBe('lobby');
+    expect(game.start(ids[0] as string)).toBeNull();
+    expect(game.round).toBe(1);
+  });
+
+  it('lets players rename between games only', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    const [ann, bo] = ids as [string, string, string];
+    expect(game.rename(bo, 'ann')).toMatch(/already/);
+    expect(game.rename(bo, '   ')).toMatch(/Enter a name/);
+    expect(game.rename(bo, 'Bo')).toBeNull();
+    expect(game.rename(bo, 'Roberto the Magnificent')).toBeNull();
+    expect(game.publicState().players[1]?.name).toBe('Roberto the ');
+    game.start(ann);
+    expect(game.rename(bo, 'Bob')).toMatch(/between games/);
+  });
+
+  it('always finishes, with consistent points, under random drops and rejoins', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      // Seeded so a failure can be replayed.
+      let state = seed * 2654435761;
+      const random = (): number => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      vi.spyOn(Math, 'random').mockImplementation(random);
+
+      const size = 3 + Math.floor(random() * 8);
+      const { game, ids } = setup(Array.from({ length: size }, (_, i) => `P${i}`));
+      game.start(ids[0] as string);
+      const away = new Set<string>();
+      let steps = 0;
+
+      while (game.phase !== 'gameOver') {
+        steps += 1;
+        if (steps > 20_000) throw new Error(`seed ${seed}: game never finished (phase ${game.phase})`);
+        // Every live phase must have a running timer, or a silent room would hang forever.
+        expect(game.publicState().msLeft, `seed ${seed} phase ${game.phase}`).not.toBeNull();
+
+        const id = ids[Math.floor(random() * ids.length)] as string;
+        const roll = random();
+        if (roll < 0.08) {
+          if (away.has(id)) {
+            game.join('x', id);
+            away.delete(id);
+          } else {
+            game.disconnect(id);
+            away.add(id);
+          }
+        } else if (roll < 0.25) {
+          vi.advanceTimersByTime(Math.floor(random() * 250));
+        } else if (!away.has(id)) {
+          const priv = game.privateState(id);
+          const todo = priv.todo[0];
+          if (todo) game.answer(id, todo.promptId, random() < 0.5 ? 'a' : `b ${todo.secretWord ?? ''}`);
+          else if (priv.canVote) game.vote(id, random() < 0.5 ? 0 : 1);
+          else if (priv.votesLeft > 0) {
+            const options = game.publicState().final?.answers.filter((a) => a.key !== priv.ownFinalKey && a.text) ?? [];
+            const pick = options[Math.floor(random() * options.length)];
+            if (pick) game.finalVote(id, pick.key);
+          }
+        }
+
+        const matchup = game.publicState().matchup;
+        if (game.phase === 'matchupResult' && matchup) {
+          const votes = matchup.answers.reduce((sum, a) => sum + (a.votes ?? 0), 0);
+          // Nobody votes twice and authors never vote: at most everyone except the two authors.
+          expect(votes, `seed ${seed}`).toBeLessThanOrEqual(size - 2);
+        }
+      }
+
+      for (const p of game.publicState().players) {
+        expect(Number.isInteger(p.score) && p.score >= 0, `seed ${seed} score ${p.score}`).toBe(true);
+      }
+      game.dispose();
+      vi.restoreAllMocks();
+    }
   });
 });
 

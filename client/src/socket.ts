@@ -7,7 +7,19 @@ import type {
   ServerToClientEvents,
 } from '../../shared/types';
 
-export const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io();
+export const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io({
+  // Phones drop off Wi-Fi all the time; retry quickly so a blip is over in about a second.
+  reconnectionDelay: 400,
+  reconnectionDelayMax: 2000,
+});
+
+// A phone that was locked or switched to another app often comes back with a dead
+// connection and would otherwise wait out a retry timer before noticing.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !socket.connected) socket.connect();
+  });
+}
 
 interface GameConnection {
   state: PublicState | null;

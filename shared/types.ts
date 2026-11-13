@@ -36,6 +36,9 @@ export interface MatchupView {
   answers: MatchupAnswerView[];
   sweepIndex: number | null;
   forfeit: boolean;
+  /** Vote progress, so the big screen can show how many are still deciding. */
+  votesIn: number;
+  voters: number;
 }
 
 export interface FinalAnswerView {
@@ -115,5 +118,7 @@ export interface ClientToServerEvents {
   'player:answer': (req: AnswerRequest, ack: Ack) => void;
   'player:vote': (choice: number, ack: Ack) => void;
   'player:finalVote': (key: string, ack: Ack) => void;
-  'player:playAgain': (ack: Ack) => void;
+  'player:rename': (name: string, ack: Ack) => void;
+  /** Back to the lobby from anywhere. Allowed for the big screen and for the VIP. */
+  'room:restart': (ack: Ack) => void;
 }

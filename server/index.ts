@@ -1,15 +1,17 @@
+import { spawn } from 'node:child_process';
 import express from 'express';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import type { ClientToServerEvents, ServerToClientEvents } from '../shared/types.js';
+import type { ClientToServerEvents, JoinResult, ServerToClientEvents } from '../shared/types.js';
 import { DEFAULT_TIMING, Game, type Timing } from './game.js';
 
 interface SocketData {
   code: string | null;
   playerId: string | null;
+  isHost: boolean;
 }
 
 interface Room {
@@ -45,16 +47,31 @@ app.use(express.static(distDir));
 app.use((_req, res) => res.sendFile(path.join(distDir, 'index.html')));
 
 const httpServer = createServer(app);
-const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(httpServer);
+const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(httpServer, {
+  // Notice a dead phone within about 20s instead of the default 45s.
+  pingInterval: 10_000,
+  pingTimeout: 10_000,
+});
 const rooms = new Map<string, Room>();
 
+/**
+ * The address phones should use. A Mac often has VPN, bridge and AirDrop
+ * interfaces too; picking one of those puts a dead address in the QR code,
+ * so real Wi-Fi/Ethernet interfaces (en0, en1, ...) are tried first.
+ */
 function lanAddress(): string {
-  for (const addresses of Object.values(os.networkInterfaces())) {
+  const candidates: { name: string; address: string }[] = [];
+  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
     for (const addr of addresses ?? []) {
-      if (addr.family === 'IPv4' && !addr.internal) return addr.address;
+      // 169.254.x.x is a self-assigned address: the interface has no real network.
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+        candidates.push({ name, address: addr.address });
+      }
     }
   }
-  return 'localhost';
+  const rank = (name: string): number => (/^(en|eth|wlan|wl)\d*/.test(name) ? 0 : /^(utun|bridge|awdl|llw|vmnet|docker|veth)/.test(name) ? 2 : 1);
+  candidates.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+  return candidates[0]?.address ?? 'localhost';
 }
 
 const joinUrl = `http://${lanAddress()}:${PORT}`;
@@ -85,62 +102,98 @@ function createRoom(requestedCode?: string): Room {
   return room;
 }
 
+type Reply<T> = (value: T) => void;
+
+/**
+ * Runs a socket handler so that nothing a client sends can take the server
+ * down: one bad message used to be able to end the game for everybody.
+ */
+function guarded<T>(ack: unknown, onError: T, run: (reply: Reply<T>) => void): void {
+  const reply: Reply<T> = typeof ack === 'function' ? (ack as Reply<T>) : () => undefined;
+  try {
+    run(reply);
+  } catch (error) {
+    console.error('Handler failed:', error);
+    reply(onError);
+  }
+}
+
+const GENERIC_ERROR = 'Something went wrong. Try again.';
+
 io.on('connection', (socket) => {
   socket.data.code = null;
   socket.data.playerId = null;
+  socket.data.isHost = false;
 
   /** Resolves the room and player for a player action, or reports why it cannot. */
-  const withPlayer = (ack: (error: string | null) => void, run: (game: Game, playerId: string) => string | null): void => {
-    const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
-    const playerId = socket.data.playerId;
-    if (!room || !playerId) {
-      ack('You are not connected to a game. Refresh and rejoin.');
-      return;
-    }
-    ack(run(room.game, playerId));
+  const withPlayer = (ack: unknown, run: (game: Game, playerId: string) => string | null): void => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
+      const playerId = socket.data.playerId;
+      if (!room || !playerId) reply('You are not connected to a game. Refresh and rejoin.');
+      else reply(run(room.game, playerId));
+    });
   };
 
   socket.on('host:create', (savedCode, ack) => {
-    // A refreshed host tab picks its room back up instead of orphaning the players.
-    // If the server restarted, the room is gone but the big screen still shows its code.
-    // Recreating it under the same code keeps what people see (and the QR) valid.
-    const reusable = typeof savedCode === 'string' && /^[A-Z]{4}$/.test(savedCode) ? savedCode : undefined;
-    const room = (reusable ? rooms.get(reusable) : undefined) ?? createRoom(reusable);
-    socket.data.code = room.game.code;
-    void socket.join(room.game.code);
-    ack(room.game.code);
-    broadcast(room.game.code);
+    guarded<string>(ack, '', (reply) => {
+      // A refreshed host tab picks its room back up instead of orphaning the players.
+      // If the server restarted, the room is gone but the big screen still shows its code.
+      // Recreating it under the same code keeps what people see (and the QR) valid.
+      const reusable = typeof savedCode === 'string' && /^[A-Z]{4}$/.test(savedCode) ? savedCode : undefined;
+      const room = (reusable ? rooms.get(reusable) : undefined) ?? createRoom(reusable);
+      socket.data.code = room.game.code;
+      socket.data.isHost = true;
+      void socket.join(room.game.code);
+      reply(room.game.code);
+      broadcast(room.game.code);
+    });
   });
 
   socket.on('player:join', (req, ack) => {
-    const code = req.code.trim().toUpperCase();
-    const room = rooms.get(code);
-    if (!room) {
-      ack({ ok: false, error: 'No room with that code.' });
-      return;
-    }
-    socket.data.code = code;
-    void socket.join(code);
-    const result = room.game.join(req.name, req.playerId);
-    if (result.ok) {
-      socket.data.playerId = result.playerId;
-      room.emptySince = null;
-    } else {
-      socket.data.code = null;
-      void socket.leave(code);
-    }
-    ack(result);
-    broadcast(code);
+    guarded<JoinResult>(ack, { ok: false, error: GENERIC_ERROR }, (reply) => {
+      const code = typeof req?.code === 'string' ? req.code.trim().toUpperCase() : '';
+      const name = typeof req?.name === 'string' ? req.name : '';
+      const playerId = typeof req?.playerId === 'string' ? req.playerId : null;
+      const room = rooms.get(code);
+      if (!room) {
+        reply({ ok: false, error: 'No room with that code.' });
+        return;
+      }
+      const result = room.game.join(name, playerId);
+      if (result.ok) {
+        socket.data.code = code;
+        socket.data.playerId = result.playerId;
+        void socket.join(code);
+        room.emptySince = null;
+      }
+      reply(result);
+      broadcast(code);
+    });
   });
 
   socket.on('player:start', (ack) => withPlayer(ack, (game, id) => game.start(id)));
-  socket.on('player:answer', (req, ack) => withPlayer(ack, (game, id) => game.answer(id, req.promptId, req.text)));
-  socket.on('player:vote', (choice, ack) => withPlayer(ack, (game, id) => game.vote(id, choice)));
-  socket.on('player:finalVote', (key, ack) => withPlayer(ack, (game, id) => game.finalVote(id, key)));
-  socket.on('player:playAgain', (ack) => withPlayer(ack, (game, id) => game.playAgain(id)));
+  socket.on('player:answer', (req, ack) =>
+    withPlayer(ack, (game, id) => game.answer(id, String(req?.promptId ?? ''), String(req?.text ?? ''))),
+  );
+  socket.on('player:vote', (choice, ack) => withPlayer(ack, (game, id) => game.vote(id, Number(choice))));
+  socket.on('player:finalVote', (key, ack) => withPlayer(ack, (game, id) => game.finalVote(id, String(key))));
+  socket.on('player:rename', (name, ack) => withPlayer(ack, (game, id) => game.rename(id, String(name ?? ''))));
+
+  socket.on('room:restart', (ack) => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
+      if (!room) reply('You are not connected to a game.');
+      // The big screen may always restart; a phone only if it is the VIP.
+      else if (socket.data.isHost) reply(room.game.restart(null));
+      else if (socket.data.playerId) reply(room.game.restart(socket.data.playerId));
+      else reply('Only the big screen or the VIP can restart.');
+    });
+  });
 
   socket.on('disconnect', () => {
     const { code, playerId } = socket.data;
+    try {
     const room = code ? rooms.get(code) : undefined;
     if (!room || !code || !playerId) return;
     // The same player may still be connected from another tab.
@@ -148,6 +201,9 @@ io.on('connection', (socket) => {
       (id) => io.sockets.sockets.get(id)?.data.playerId === playerId,
     );
     if (!stillHere) room.game.disconnect(playerId);
+    } catch (error) {
+      console.error('Disconnect handling failed:', error);
+    }
   });
 });
 
@@ -172,6 +228,17 @@ httpServer.on('error', (error: NodeJS.ErrnoException) => {
   console.error(`  Open http://localhost:${PORT}/host, or stop the other copy with: lsof -ti:${PORT} | xargs kill`);
   process.exit(1);
 });
+
+// A stray error in a timer or socket callback should be logged, not end everyone's game.
+process.on('uncaughtException', (error) => console.error('Unexpected error (server kept running):', error));
+process.on('unhandledRejection', (error) => console.error('Unexpected rejection (server kept running):', error));
+
+// If the Mac goes to sleep, every phone drops. caffeinate holds it awake for as long as this server runs.
+if (process.platform === 'darwin') {
+  spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore', detached: true })
+    .on('error', () => undefined)
+    .unref();
+}
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Zingers is running.`);

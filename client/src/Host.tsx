@@ -1,11 +1,13 @@
 import QRCode from 'qrcode';
-import { useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import type { PlayerView, PublicState } from '../../shared/types';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
+import { narrationSupported, useNarration } from './narrator';
 import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
 
 const HOST_CODE_KEY = 'zingers-host-code';
 const SOUND_PREF_KEY = 'zingers-sound';
+const VOICE_PREF_KEY = 'zingers-voice';
 const NO_ANSWER = '(no answer)';
 const CONFETTI_COLORS = ['var(--accent)', 'var(--hot)', 'var(--cool)', 'var(--good)', 'var(--ink)'];
 
@@ -167,7 +169,13 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
   const [first, second] = matchup.answers;
   const tie = revealed && !matchup.forfeit && first?.points === second?.points;
   const pool = (1000 * state.round).toLocaleString();
-  const resultHint = matchup.forfeit ? 'Win by forfeit' : tie ? 'Dead heat. Points split.' : '';
+  // A forfeit skips the vote entirely, so the screen has to say why or it looks like voting broke.
+  const blank = matchup.answers.filter((answer) => !answer.text);
+  const forfeitHint =
+    blank.length === 2
+      ? 'Nobody answered this one in time'
+      : `${nameOf(state.players, blank[0]?.authorId ?? null)} ran out of time, so this one is won by default. No vote needed.`;
+  const resultHint = matchup.forfeit ? forfeitHint : tie ? 'Dead heat. Points split.' : '';
   return (
     <div className="stage">
       <p className="eyebrow rise">
@@ -198,7 +206,9 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
         })}
       </div>
       <p className="hint">
-        {revealed ? resultHint : `Vote on your phone. The two answers split ${pool} points.`}
+        {revealed
+          ? resultHint
+          : `Vote on your phone for a share of ${pool} points. ${matchup.votesIn} of ${matchup.voters} votes in.`}
       </p>
     </div>
   );
@@ -318,21 +328,84 @@ function sceneKey(state: PublicState): string {
   return `${state.phase}-${state.round}`;
 }
 
-function loadSoundPref(): boolean {
+function loadPref(key: string): boolean {
   try {
-    return localStorage.getItem(SOUND_PREF_KEY) !== 'off';
+    return localStorage.getItem(key) !== 'off';
   } catch {
     return true;
   }
 }
 
+function savePref(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? 'on' : 'off');
+  } catch {
+    // The toggle still works for this session without storage.
+  }
+}
+
+/** Two clicks to restart, so a stray click on the TV laptop cannot wipe a game in progress. */
+function RestartButton(): ReactElement {
+  const [arming, setArming] = useState(false);
+  const disarm = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (disarm.current) clearTimeout(disarm.current);
+  }, []);
+
+  const click = (): void => {
+    if (disarm.current) clearTimeout(disarm.current);
+    if (!arming) {
+      setArming(true);
+      disarm.current = setTimeout(() => setArming(false), 4000);
+      return;
+    }
+    setArming(false);
+    socket.emit('room:restart', () => undefined);
+  };
+
+  return (
+    <button className={`sound-toggle ${arming ? 'restart-armed' : ''}`} onClick={click}>
+      {arming ? 'Click again to restart' : 'Restart game'}
+    </button>
+  );
+}
+
+/** Keeps the TV or laptop from dimming or sleeping while the big screen is up. */
+function useWakeLock(): void {
+  useEffect(() => {
+    let lock: WakeLockSentinel | null = null;
+    const request = (): void => {
+      if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+      navigator.wakeLock
+        .request('screen')
+        .then((sentinel) => {
+          lock = sentinel;
+        })
+        // Refused on battery saver or without a click yet; the game works either way.
+        .catch(() => undefined);
+    };
+    request();
+    // The browser drops the lock whenever the tab is hidden, so take it again on return.
+    document.addEventListener('visibilitychange', request);
+    return () => {
+      document.removeEventListener('visibilitychange', request);
+      void lock?.release();
+    };
+  }, []);
+}
+
 export function Host(): ReactElement {
   const { state, connected } = useGameConnection();
   const seconds = useSecondsLeft(state);
-  const [soundOn, setSoundOn] = useState(loadSoundPref);
+  const [soundOn, setSoundOn] = useState(() => loadPref(SOUND_PREF_KEY));
+  const [voiceOn, setVoiceOn] = useState(() => loadPref(VOICE_PREF_KEY));
   const [unlocked, setUnlocked] = useState(audioReady);
 
   useHostSounds(state, seconds, soundOn && unlocked);
+  // Speech is blocked until the page has had a click, same as sound.
+  useNarration(state, voiceOn && unlocked);
+  useWakeLock();
 
   useEffect(() => {
     // Runs on every (re)connect so a server restart or wifi blip re-attaches the screen.
@@ -354,10 +427,12 @@ export function Host(): ReactElement {
       unlockAudio();
       setUnlocked(true);
     };
-    window.addEventListener('pointerdown', unlock, { once: true });
+    // 'click' rather than 'pointerdown': it reaches the window after the button's own
+    // handler, so a click on "Click for sound" unlocks audio instead of also muting it.
+    window.addEventListener('click', unlock, { once: true });
     window.addEventListener('keydown', unlock, { once: true });
     return () => {
-      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('click', unlock);
       window.removeEventListener('keydown', unlock);
     };
   }, []);
@@ -368,11 +443,12 @@ export function Host(): ReactElement {
     if (soundOn && !unlocked) return;
     const next = !soundOn;
     setSoundOn(next);
-    try {
-      localStorage.setItem(SOUND_PREF_KEY, next ? 'on' : 'off');
-    } catch {
-      // The toggle still works for this session without storage.
-    }
+    savePref(SOUND_PREF_KEY, next);
+  };
+
+  const toggleVoice = (): void => {
+    setVoiceOn(!voiceOn);
+    savePref(VOICE_PREF_KEY, !voiceOn);
   };
 
   const inGame = state !== null && state.phase !== 'lobby';
@@ -381,11 +457,22 @@ export function Host(): ReactElement {
   return (
     <main className="host">
       <header className="host-bar">
-        <span className="host-brand">{inGame ? 'Zingers' : ''}</span>
+        <span className="host-brand">
+          {inGame ? (
+            <>
+              Zingers <span className="host-code">Room {state.code}</span>
+            </>
+          ) : null}
+        </span>
         {/* The timer lives in the bar's middle column so it can never cover a title. */}
         <span className="host-timer">{state && isTimedPhase(state.phase) ? <Timer seconds={seconds} /> : null}</span>
         <span className="host-tools">
-          {inGame ? <span className="host-code">Room {state.code}</span> : null}
+          {inGame ? <RestartButton /> : null}
+          {narrationSupported() ? (
+            <button className="sound-toggle" onClick={toggleVoice} aria-pressed={voiceOn}>
+              {voiceOn ? 'Narrator on' : 'Narrator off'}
+            </button>
+          ) : null}
           <button
             // Only nudge in the lobby; mid-game a pulsing button would fight the timer for attention.
             className={`sound-toggle ${soundOn && !unlocked && !inGame ? 'sound-toggle-nudge' : ''}`}
