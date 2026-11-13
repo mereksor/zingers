@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Game, type Timing } from './game';
-import { FINAL_POINTS_PER_VOTE, pairPlayers, scoreMatchup } from './scoring';
+import { Game, MAX_PLAYERS, type Timing } from './game';
+import { loadPrompts, loadWords } from './prompts';
+import { FINAL_POINTS_PER_VOTE, FINAL_POINTS_PER_VOTE_NO_WORD, pairPlayers, scoreMatchup } from './scoring';
 
 describe('scoreMatchup', () => {
   it('splits the pool by vote share', () => {
@@ -52,7 +53,7 @@ describe('Game flow', () => {
   });
 
   function setup(names: string[]): { game: Game; ids: string[] } {
-    const game = new Game('TEST', () => undefined, timing, prompts);
+    const game = new Game('TEST', () => undefined, timing, prompts, () => ['kazoo', 'llama', 'gravy']);
     const ids = names.map((name) => {
       const result = game.join(name, null);
       if (!result.ok) throw new Error(result.error);
@@ -64,7 +65,7 @@ describe('Game flow', () => {
   function answerEverything(game: Game, ids: string[]): void {
     for (const id of ids) {
       for (const todo of game.privateState(id).todo) {
-        expect(game.answer(id, todo.promptId, `answer from ${id}`)).toBeNull();
+        expect(game.answer(id, todo.promptId, `answer from ${id} ${todo.secretWord ?? ''}`)).toBeNull();
       }
     }
   }
@@ -167,5 +168,144 @@ describe('Game flow', () => {
     // The only eligible voter left, so the matchup resolves instead of stalling.
     expect(game.phase).toBe('matchupResult');
     expect(game.join('whoever', voter)).toEqual({ ok: true, playerId: voter });
+  });
+
+  it('caps the room at the player limit', () => {
+    const { game } = setup(Array.from({ length: MAX_PLAYERS }, (_, i) => `P${i}`));
+    expect(game.join('Extra', null)).toEqual({ ok: false, error: 'That room is full.' });
+  });
+
+  it('plays a full game with a full room and never loses or invents points', () => {
+    const names = Array.from({ length: MAX_PLAYERS }, (_, i) => `P${i}`);
+    const { game, ids } = setup(names);
+    game.start(ids[0] as string);
+
+    for (const round of [1, 2]) {
+      answerEverything(game, ids);
+      let matchups = 0;
+      while (game.phase === 'voting' || game.phase === 'matchupResult') {
+        if (game.phase === 'voting') {
+          matchups += 1;
+          const view = game.publicState().matchup;
+          expect(view?.total).toBe(MAX_PLAYERS);
+          // Split the room: even-numbered voters pick slot 0, odd pick slot 1.
+          ids.forEach((id, i) => {
+            const priv = game.privateState(id);
+            if (priv.canVote) expect(game.vote(id, i % 2)).toBeNull();
+            // Authors must be locked out of their own matchup.
+            else expect(game.vote(id, 0)).not.toBeNull();
+          });
+        } else {
+          const result = game.publicState().matchup;
+          const points = result?.answers.map((a) => a.points ?? 0) ?? [];
+          const votes = result?.answers.map((a) => a.votes ?? 0) ?? [];
+          expect(votes[0]! + votes[1]!).toBe(MAX_PLAYERS - 2);
+          expect(points[0]! + points[1]!).toBe(1000 * round);
+          vi.advanceTimersByTime(timing.resultMs);
+        }
+      }
+      expect(matchups).toBe(MAX_PLAYERS);
+      vi.advanceTimersByTime(timing.scoresMs);
+    }
+
+    const beforeFinal = game.publicState().players.reduce((sum, p) => sum + p.score, 0);
+    expect(beforeFinal).toBe(MAX_PLAYERS * 1000 + MAX_PLAYERS * 2000);
+
+    expect(game.phase).toBe('finalAnswering');
+    answerEverything(game, ids);
+    expect(game.publicState().final?.answers).toHaveLength(MAX_PLAYERS);
+    for (const id of ids) {
+      const priv = game.privateState(id);
+      const others = game.publicState().final?.answers.filter((a) => a.key !== priv.ownFinalKey) ?? [];
+      for (let i = 0; i < 3; i++) expect(game.finalVote(id, others[i]!.key)).toBeNull();
+      expect(game.finalVote(id, others[0]!.key)).not.toBeNull();
+    }
+    expect(game.phase).toBe('finalResult');
+    const after = game.publicState().players.reduce((sum, p) => sum + p.score, 0);
+    expect(after).toBe(beforeFinal + MAX_PLAYERS * 3 * FINAL_POINTS_PER_VOTE);
+  });
+
+  it('accepts any text as an answer, with only a length limit', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    const id = ids[0] as string;
+    const [first, second] = game.privateState(id).todo;
+    const wild = '<script>alert(1)</script> $%^&* \u{1F600} 你好 damn "quotes"';
+    expect(game.answer(id, first!.promptId, wild)).toBeNull();
+    expect(game.answer(id, second!.promptId, 'x'.repeat(500))).toBeNull();
+    expect(game.answer(id, first!.promptId, 'again')).toMatch(/already/);
+    answerEverything(game, ids);
+    const texts: string[] = [];
+    while (game.phase === 'voting' || game.phase === 'matchupResult') {
+      if (game.phase === 'voting') {
+        texts.push(...(game.publicState().matchup?.answers.map((a) => a.text) ?? []));
+        for (const voter of ids) if (game.privateState(voter).canVote) game.vote(voter, 0);
+      } else vi.advanceTimersByTime(timing.resultMs);
+    }
+    // Stored exactly as typed; the long one is cut to the length limit and nothing else.
+    expect(texts).toContain(wild);
+    expect(texts).toContain('x'.repeat(80));
+  });
+
+  it('lets a Curveball answer skip the secret word, at half points per vote', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    for (const _round of [1, 2]) {
+      answerEverything(game, ids);
+      voteThroughRound(game, ids);
+      vi.advanceTimersByTime(timing.scoresMs);
+    }
+    expect(game.phase).toBe('finalAnswering');
+    const id = ids[0] as string;
+    const todo = game.privateState(id).todo[0];
+    expect(todo?.secretWord).toBeTruthy();
+    expect(game.answer(id, 'final', 'no secret here')).toBeNull();
+    // Secret words stay hidden from the room until results.
+    answerEverything(game, ids);
+    expect(game.phase).toBe('finalVoting');
+    expect(game.publicState().final?.answers.every((a) => a.secretWord === null && a.usedWord === null)).toBe(true);
+
+    const before = new Map(game.publicState().players.map((p) => [p.id, p.score]));
+    const dodgerKey = game.privateState(id).ownFinalKey as string;
+    const [second, third] = [ids[1] as string, ids[2] as string];
+    // Bo puts all 3 votes on the dodger; everyone else votes for Bo, who used the word.
+    for (let i = 0; i < 3; i++) expect(game.finalVote(second, dodgerKey)).toBeNull();
+    const secondKey = game.privateState(second).ownFinalKey as string;
+    for (const voter of [id, third]) for (let i = 0; i < 3; i++) expect(game.finalVote(voter, secondKey)).toBeNull();
+
+    expect(game.phase).toBe('finalResult');
+    const after = new Map(game.publicState().players.map((p) => [p.id, p.score]));
+    expect(after.get(id)! - before.get(id)!).toBe(3 * FINAL_POINTS_PER_VOTE_NO_WORD);
+    expect(after.get(second)! - before.get(second)!).toBe(6 * FINAL_POINTS_PER_VOTE);
+    const dodger = game.publicState().final?.answers.find((a) => a.authorId === id);
+    expect(dodger?.usedWord).toBe(false);
+  });
+});
+
+describe('content files', () => {
+  const prompts = loadPrompts();
+  const words = loadWords();
+
+  it('has enough prompts for several full-room games without repeats', () => {
+    // One full-room game uses a prompt per player in rounds 1 and 2, plus the final.
+    expect(prompts.length).toBeGreaterThanOrEqual((MAX_PLAYERS * 2 + 1) * 3);
+  });
+
+  it('has no duplicate or malformed prompts', () => {
+    const seen = new Set(prompts.map((p) => p.trim().toLowerCase()));
+    expect(seen.size).toBe(prompts.length);
+    for (const prompt of prompts) {
+      expect(prompt).toBe(prompt.trim());
+      expect(prompt.length).toBeLessThanOrEqual(80);
+      // {name} is the only placeholder the game fills in.
+      expect(prompt.replaceAll('{name}', '')).not.toMatch(/[{}]/);
+      expect(prompt).not.toMatch(/[.!?]$/);
+    }
+  });
+
+  it('has a unique secret word for every player in a full room', () => {
+    expect(new Set(words.map((w) => w.toLowerCase())).size).toBe(words.length);
+    expect(words.length).toBeGreaterThanOrEqual(MAX_PLAYERS);
+    for (const word of words) expect(word).toMatch(/^[a-z]{3,12}$/);
   });
 });

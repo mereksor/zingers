@@ -1,6 +1,8 @@
 export const MATCHUP_POOL = 1000;
 export const SWEEP_BONUS = 250;
 export const FINAL_POINTS_PER_VOTE = 300;
+/** Curveball answers that skip their secret word still count, at half value. */
+export const FINAL_POINTS_PER_VOTE_NO_WORD = 150;
 export const FINAL_VOTES_PER_PLAYER = 3;
 
 export interface MatchupScore {

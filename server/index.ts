@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '../shared/types.js';
-import { Game } from './game.js';
+import { DEFAULT_TIMING, Game, type Timing } from './game.js';
 
 interface SocketData {
   code: string | null;
@@ -19,6 +19,10 @@ interface Room {
 
 const PORT = Number(process.env.PORT ?? 3005);
 const ROOM_TTL_MS = 30 * 60_000;
+// ZINGERS_FAST=1 shortens the "watch the screen" pauses so a test game with bots takes about a minute.
+const TIMING: Timing = process.env.ZINGERS_FAST
+  ? { ...DEFAULT_TIMING, resultMs: 2_500, scoresMs: 4_000, finalResultMs: 8_000 }
+  : DEFAULT_TIMING;
 // No vowels, so a random code can never spell a real word.
 const CODE_LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 
@@ -64,7 +68,7 @@ function broadcast(code: string): void {
 
 function createRoom(): Room {
   const code = newCode();
-  const room: Room = { game: new Game(code, () => broadcast(code)), emptySince: null };
+  const room: Room = { game: new Game(code, () => broadcast(code), TIMING), emptySince: null };
   rooms.set(code, room);
   return room;
 }

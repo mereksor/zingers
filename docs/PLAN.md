@@ -13,15 +13,18 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
 
 ## Game rules (v1)
 
-- 3 to 8 players. First player to join is the VIP and starts the game from their phone.
+- 3 to 10 players. First player to join is the VIP and starts the game from their phone.
+- Answers and names accept any text. The only limits are length (80 and 12 characters).
 - **Rounds 1 and 2:** each player gets 2 prompts. Every prompt goes to exactly 2 players
   (ring pairing, so nobody faces the same opponent twice in a round). 90s to answer.
 - **Head-to-head voting:** for each prompt, everyone who did not write an answer votes.
   The two answers split `1000 x round` points by vote share. Winning every vote
   (with at least 2 voters) adds a clean-sweep bonus of `250 x round`.
   If one player left it blank, the other wins by forfeit (`500 x round`).
-- **Final round:** one prompt, everyone answers. Each player gets 3 votes to spread
-  across other players' answers (stacking allowed). Each vote received = 300 points.
+- **Final round, the Curveball:** one prompt, everyone answers, and each player gets a
+  different secret word to sneak into their answer. Each player gets 3 votes to spread
+  across other players' answers (stacking allowed). Each vote received = 300 points,
+  or 150 if the answer dodged its secret word. Words are revealed with the results.
 - Highest score wins. VIP can play again (back to lobby, new players can join).
 
 ## Architecture
@@ -34,6 +37,9 @@ server/prompts.ts  Loads prompts/prompts.json fresh each game
 shared/types.ts    Types shared by server and client (socket events, state views)
 client/src/        React app: /host = big screen, / = phone controller
 prompts/prompts.json  Original prompt pack; {name} is replaced with a random player
+prompts/words.json    Secret words for the Curveball round
+client/src/sound.ts   Synthesized sound effects (Web Audio, no audio files)
+scripts/bots.ts       Fake players: npm run bots -- CODE 10 start
 ```
 
 The server is authoritative. It sends every socket a `PublicState` (what the big screen
@@ -43,11 +49,18 @@ hidden until results. Players reconnect by an id stored in the phone's localStor
 Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> round 2 ...
 -> finalAnswering -> finalVoting -> finalResult -> gameOver`.
 
+## Testing
+
+- `npm test` runs the game-logic tests (scoring, pairing, a full 10-player game, content files).
+- `ZINGERS_FAST=1 npm start` shortens the pauses between screens; with
+  `npm run bots -- CODE 10 start` a whole game plays itself in about two minutes.
+- `BOTS_LONG=1` makes every bot answer long, the worst case for the big-screen layout.
+
 ## Roadmap (ideas to build together)
 
-1. Audience mode (players beyond 8 vote but don't answer)
-2. Sound effects and a host "announcer" with text-to-speech
+1. Audience mode (players beyond 10 vote but don't answer)
+2. A host "announcer" with text-to-speech
 3. Custom prompt packs picked in the lobby, and a prompt-writing screen
 4. Settings in the lobby: timers, rounds, family-friendly filter
-5. Animations on the big screen (vote bars filling, sweep celebration)
-6. QR code on the lobby screen for joining
+5. Host controls on the big screen (skip, pause, kick)
+6. Undo for final-round votes, and A/B labels on matchup cards

@@ -59,6 +59,7 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
           value={code}
           onChange={(e) => setCode(e.target.value.toUpperCase().slice(0, 4))}
           placeholder="ABCD"
+          maxLength={4}
           autoCapitalize="characters"
           autoComplete="off"
           autoCorrect="off"
@@ -87,6 +88,9 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const word = todo.secretWord;
+  const hasWord = !word || text.toLowerCase().includes(word.toLowerCase());
+
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     socket.emit('player:answer', { promptId: todo.promptId, text }, setError);
@@ -95,12 +99,20 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
   return (
     <form className="panel" onSubmit={submit}>
       {remaining > 1 ? <p className="eyebrow">{remaining} prompts left</p> : null}
+      {word ? <p className="eyebrow">Curveball round</p> : null}
       <h2 className="phone-prompt">{todo.text}</h2>
+      {word ? (
+        <p className={`secret-word ${hasWord ? 'secret-word-used' : ''}`}>
+          Sneak in your secret word: <strong>{word}</strong>
+          <span className="secret-word-note">{hasWord ? 'Nice. Full points per vote.' : 'Skip it and your votes are worth half.'}</span>
+        </p>
+      ) : null}
       <textarea
         value={text}
         onChange={(e) => setText(e.target.value.slice(0, MAX_ANSWER_LENGTH))}
         placeholder="Your funniest answer"
         rows={3}
+        enterKeyHint="send"
         className="input"
         autoFocus
       />
@@ -187,7 +199,7 @@ function PlayerScreen({ state, priv }: { state: PublicState; priv: PrivateState 
       if (!state.final) return <Waiting title="Hang tight" />;
       if (priv.votesLeft === 0) return <Waiting title="Votes locked in" />;
       return (
-        <div className="panel">
+        <div className="panel vote-list">
           <h2 className="phone-prompt">{state.final.prompt}</h2>
           <p className="hint">
             {priv.votesLeft} vote{priv.votesLeft === 1 ? '' : 's'} left
@@ -266,6 +278,12 @@ export function Player(): ReactElement {
     };
   }, [join]);
 
+  // A buzz when it becomes this player's turn to act. Android only; iOS ignores it.
+  const cue = priv?.todo[0]?.promptId ?? (priv?.canVote ? `vote-${state?.matchup?.index}` : priv?.votesLeft ? 'final-vote' : null);
+  useEffect(() => {
+    if (cue && 'vibrate' in navigator) navigator.vibrate(80);
+  }, [cue]);
+
   const inGame = joined && session && state && priv && priv.playerId === session.playerId;
   const me = inGame ? state.players.find((p) => p.id === session.playerId) : undefined;
 
@@ -275,7 +293,9 @@ export function Player(): ReactElement {
         <>
           <header className="phone-bar">
             <span>{me?.name ?? session.name}</span>
-            {seconds !== null && state.phase !== 'gameOver' ? <span className="phone-timer">{seconds}s</span> : null}
+            {seconds !== null && state.phase !== 'gameOver' ? (
+              <span className={`phone-timer ${seconds <= 10 ? 'phone-timer-low' : ''}`}>{seconds}s</span>
+            ) : null}
             <span>{(me?.score ?? 0).toLocaleString()} pts</span>
           </header>
           <PlayerScreen state={state} priv={priv} />

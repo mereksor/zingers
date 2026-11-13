@@ -8,9 +8,10 @@ import type {
   PromptTodo,
   PublicState,
 } from '../shared/types.js';
-import { loadPrompts } from './prompts.js';
+import { loadPrompts, loadWords } from './prompts.js';
 import {
   FINAL_POINTS_PER_VOTE,
+  FINAL_POINTS_PER_VOTE_NO_WORD,
   FINAL_VOTES_PER_PLAYER,
   forfeitPoints,
   pairPlayers,
@@ -19,7 +20,7 @@ import {
 } from './scoring.js';
 
 export const MIN_PLAYERS = 3;
-export const MAX_PLAYERS = 8;
+export const MAX_PLAYERS = 10;
 export const MAX_NAME_LENGTH = 12;
 export const MAX_ANSWER_LENGTH = 80;
 const HEAD_TO_HEAD_ROUNDS = 2;
@@ -39,10 +40,11 @@ export const DEFAULT_TIMING: Timing = {
   answerMs: 90_000,
   voteMs: 20_000,
   resultMs: 7_000,
-  scoresMs: 8_000,
+  scoresMs: 10_000,
   finalAnswerMs: 75_000,
-  finalVoteMs: 30_000,
-  finalResultMs: 12_000,
+  // Up to 9 answers to read on a phone, so this gets longer than a head-to-head vote.
+  finalVoteMs: 45_000,
+  finalResultMs: 15_000,
 };
 
 interface Player {
@@ -67,6 +69,8 @@ interface Matchup {
 interface FinalRound {
   prompt: string;
   answers: Map<string, string | null>;
+  /** Curveball twist: the word each player has to work into their answer. */
+  words: Map<string, string>;
   /** Author ids in display order, shuffled so position reveals nothing. */
   order: string[];
   votesByVoter: Map<string, string[]>;
@@ -91,6 +95,7 @@ export class Game {
     private readonly onChange: () => void,
     private readonly timing: Timing = DEFAULT_TIMING,
     private readonly promptSource: () => string[] = loadPrompts,
+    private readonly wordSource: () => string[] = loadWords,
   ) {}
 
   // ---- Players -------------------------------------------------------------
@@ -165,7 +170,7 @@ export class Game {
     if (this.players.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
 
     for (const p of this.players) p.score = 0;
-    this.deck = shuffle(this.promptSource());
+    // The deck carries over between games in a room, so a rematch gets fresh prompts.
     this.startRound(1);
     return null;
   }
@@ -208,9 +213,11 @@ export class Game {
       this.phase = 'answering';
       this.setTimer(this.timing.answerMs, () => this.endAnswering());
     } else {
+      const words = shuffle(this.wordSource());
       this.final = {
         prompt: this.drawPrompt(),
         answers: new Map(ids.map((id) => [id, null])),
+        words: new Map(ids.map((id, i) => [id, words[i % words.length] as string])),
         order: shuffle(ids),
         votesByVoter: new Map(ids.map((id) => [id, []])),
         resolved: false,
@@ -409,12 +416,23 @@ export class Game {
     return tally;
   }
 
+  private usedSecretWord(authorId: string): boolean {
+    const word = this.final?.words.get(authorId) ?? '';
+    const answer = this.final?.answers.get(authorId) ?? '';
+    return word.length > 0 && answer.toLowerCase().includes(word.toLowerCase());
+  }
+
+  /** Any answer is accepted; leaving out the secret word only makes each vote worth less. */
+  private finalPoints(authorId: string, votes: number): number {
+    return votes * (this.usedSecretWord(authorId) ? FINAL_POINTS_PER_VOTE : FINAL_POINTS_PER_VOTE_NO_WORD);
+  }
+
   private resolveFinal(): void {
     this.clearTimer();
     const final = this.final;
     if (!final) return;
     for (const [authorId, votes] of this.finalTally()) {
-      this.addScore(authorId, votes * FINAL_POINTS_PER_VOTE);
+      this.addScore(authorId, this.finalPoints(authorId, votes));
     }
     final.resolved = true;
     this.phase = 'finalResult';
@@ -501,8 +519,10 @@ export class Game {
           key: this.finalKey(authorId),
           text: final.answers.get(authorId) ?? '',
           authorId: final.resolved ? authorId : null,
+          secretWord: final.resolved ? (final.words.get(authorId) ?? null) : null,
+          usedWord: final.resolved ? this.usedSecretWord(authorId) : null,
           votes: final.resolved ? votes : null,
-          points: final.resolved ? votes * FINAL_POINTS_PER_VOTE : null,
+          points: final.resolved ? this.finalPoints(authorId, votes) : null,
         };
       }),
     };
@@ -535,10 +555,14 @@ export class Game {
     if (this.phase === 'answering') {
       for (const m of this.matchups) {
         const slot = m.authors.indexOf(playerId);
-        if (slot >= 0 && m.answers[slot] === null) todo.push({ promptId: m.id, text: m.prompt });
+        if (slot >= 0 && m.answers[slot] === null) todo.push({ promptId: m.id, text: m.prompt, secretWord: null });
       }
     } else if (this.phase === 'finalAnswering' && this.final?.answers.get(playerId) === null) {
-      todo.push({ promptId: FINAL_PROMPT_ID, text: this.final.prompt });
+      todo.push({
+        promptId: FINAL_PROMPT_ID,
+        text: this.final.prompt,
+        secretWord: this.final.words.get(playerId) ?? null,
+      });
     }
 
     const m = this.phase === 'voting' ? this.currentMatchup : null;

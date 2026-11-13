@@ -2,13 +2,22 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PROMPT_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../prompts/prompts.json');
+const CONTENT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../prompts');
 
-/** Read fresh on every game so edits to the JSON apply without a server restart. */
+/** Read fresh on every use so edits to the JSON apply without a server restart. */
+function loadList(file: string): string[] {
+  const parsed: unknown = JSON.parse(readFileSync(path.join(CONTENT_DIR, file), 'utf8'));
+  if (!Array.isArray(parsed)) throw new Error(`${file} must be an array of strings`);
+  const items = parsed.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+  if (items.length === 0) throw new Error(`${file} has no usable entries`);
+  return items;
+}
+
 export function loadPrompts(): string[] {
-  const parsed: unknown = JSON.parse(readFileSync(PROMPT_FILE, 'utf8'));
-  if (!Array.isArray(parsed)) throw new Error('prompts.json must be an array of strings');
-  const prompts = parsed.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
-  if (prompts.length === 0) throw new Error('prompts.json has no usable prompts');
-  return prompts;
+  return loadList('prompts.json');
+}
+
+/** Secret words for the Curveball final round. */
+export function loadWords(): string[] {
+  return loadList('words.json');
 }

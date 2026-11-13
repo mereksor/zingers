@@ -44,6 +44,10 @@ export interface FinalAnswerView {
   authorId: string | null;
   votes: number | null;
   points: number | null;
+  /** The word this author was asked to sneak in. Hidden until results. */
+  secretWord: string | null;
+  /** Whether the answer actually contains the secret word. Hidden until results. */
+  usedWord: boolean | null;
 }
 
 export interface FinalView {
@@ -68,6 +72,8 @@ export interface PublicState {
 export interface PromptTodo {
   promptId: string;
   text: string;
+  /** Curveball round only: the word to sneak in. Optional, but skipping it halves the answer's points. */
+  secretWord: string | null;
 }
 
 export interface PrivateState {

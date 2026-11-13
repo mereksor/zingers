@@ -1,13 +1,51 @@
 import QRCode from 'qrcode';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactElement } from 'react';
 import type { PlayerView, PublicState } from '../../shared/types';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
+import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
 
 const HOST_CODE_KEY = 'zingers-host-code';
+const SOUND_PREF_KEY = 'zingers-sound';
 const NO_ANSWER = '(no answer)';
+const CONFETTI_COLORS = ['var(--accent)', 'var(--hot)', 'var(--cool)', 'var(--good)', 'var(--ink)'];
 
 function nameOf(players: PlayerView[], id: string | null): string {
   return players.find((p) => p.id === id)?.name ?? '???';
+}
+
+/** Inline animation delay, so list items can enter one after another. */
+function stagger(index: number, stepMs = 90): CSSProperties {
+  return { animationDelay: `${index * stepMs}ms` };
+}
+
+/** Counts up from zero so points land with some weight instead of just appearing. */
+function Points({ value }: { value: number }): ReactElement {
+  const [shown, setShown] = useState(0);
+
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setShown(value);
+      return;
+    }
+    const start = performance.now();
+    let frame = 0;
+    const step = (now: number): void => {
+      const t = Math.min(1, (now - start) / 900);
+      setShown(Math.round(value * (1 - (1 - t) ** 3)));
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
+
+  return <span className="answer-points">+{shown.toLocaleString()}</span>;
+}
+
+/** Long answers step down in size so a card never outgrows the screen. */
+function lengthClass(text: string): string {
+  if (text.length > 55) return 'answer-text-long';
+  if (text.length > 28) return 'answer-text-medium';
+  return '';
 }
 
 function Timer({ seconds }: { seconds: number | null }): ReactElement | null {
@@ -30,16 +68,51 @@ function PlayerChips({ players, showDone }: { players: PlayerView[]; showDone: b
 
 function Scoreboard({ players }: { players: PlayerView[] }): ReactElement {
   const ranked = [...players].sort((a, b) => b.score - a.score);
+  // Big rooms split into two columns so all ten rows fit on a 720p screen.
+  const wide = ranked.length > 5;
+  const layout = wide ? ({ '--rows': Math.ceil(ranked.length / 2) } as CSSProperties) : undefined;
   return (
-    <ol className="scoreboard">
+    <ol className={`scoreboard ${wide ? 'scoreboard-wide' : ''}`} style={layout}>
       {ranked.map((p, i) => (
-        <li key={p.id}>
-          <span className="rank">{i + 1}</span>
+        // Last place enters first so the leader is the final reveal.
+        <li key={p.id} className={`rise ${p.score === ranked[0]?.score ? 'score-lead' : ''}`} style={stagger(ranked.length - 1 - i, 160)}>
+          {/* Tied players share the rank of the first player with that score. */}
+          <span className="rank">{ranked.findIndex((other) => other.score === p.score) + 1}</span>
           <span className="score-name">{p.name}</span>
           <span className="score-points">{p.score.toLocaleString()}</span>
         </li>
       ))}
     </ol>
+  );
+}
+
+function Confetti(): ReactElement {
+  const pieces = useMemo(
+    () =>
+      Array.from({ length: 48 }, (_, i) => ({
+        left: Math.random() * 100,
+        delay: Math.random() * 3,
+        duration: 3 + Math.random() * 3,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length] as string,
+        tilt: Math.random() * 360,
+      })),
+    [],
+  );
+  return (
+    <div className="confetti" aria-hidden="true">
+      {pieces.map((piece, i) => (
+        <span
+          key={i}
+          style={{
+            left: `${piece.left}%`,
+            background: piece.color,
+            animationDelay: `${piece.delay}s`,
+            animationDuration: `${piece.duration}s`,
+            rotate: `${piece.tilt}deg`,
+          }}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -66,7 +139,7 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
   const missing = state.minPlayers - state.players.length;
   const vip = state.players.find((p) => p.isVip);
   return (
-    <div className="stage">
+    <div className="stage stage-lobby">
       <h1 className="logo">Zingers</h1>
       <p className="lead">
         Scan to join, or go to <strong>{state.joinUrl.replace('http://', '')}</strong>
@@ -91,37 +164,41 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
   const matchup = state.matchup;
   if (!matchup) return null;
   const revealed = state.phase === 'matchupResult';
+  const [first, second] = matchup.answers;
+  const tie = revealed && !matchup.forfeit && first?.points === second?.points;
+  const pool = (1000 * state.round).toLocaleString();
+  const resultHint = matchup.forfeit ? 'Win by forfeit' : tie ? 'Dead heat. Points split.' : '';
   return (
     <div className="stage">
-      <p className="eyebrow">
-        Round {state.round} - Matchup {matchup.index + 1} of {matchup.total}
+      <p className="eyebrow rise">
+        Round {state.round} · Matchup {matchup.index + 1} of {matchup.total}
       </p>
-      <h2 className="prompt">{matchup.prompt}</h2>
+      <h2 className="prompt prompt-compact rise">{matchup.prompt}</h2>
       <div className="versus">
-        {matchup.answers.map((answer, i) => (
-          <div
-            key={i}
-            className={`answer-card answer-${i} ${revealed && (answer.points ?? 0) > (matchup.answers[1 - i]?.points ?? 0) ? 'answer-win' : ''}`}
-          >
-            <p className="answer-text">{answer.text || NO_ANSWER}</p>
-            {revealed ? (
-              <div className="answer-meta">
-                <span className="answer-author">{nameOf(state.players, answer.authorId)}</span>
-                <span className="answer-points">+{(answer.points ?? 0).toLocaleString()}</span>
-                {matchup.forfeit ? null : (
-                  <span className="answer-votes">
-                    {answer.votes} vote{answer.votes === 1 ? '' : 's'}
-                    {answer.voterIds?.length ? `: ${answer.voterIds.map((id) => nameOf(state.players, id)).join(', ')}` : ''}
-                  </span>
-                )}
-                {matchup.sweepIndex === i ? <span className="badge">Clean sweep!</span> : null}
-              </div>
-            ) : null}
-          </div>
-        ))}
+        {matchup.answers.map((answer, i) => {
+          const won = revealed && (answer.points ?? 0) > (matchup.answers[1 - i]?.points ?? 0);
+          return (
+            <div key={i} className={`answer-card answer-${i} slide-${i} ${won ? 'answer-win' : ''} ${tie ? 'answer-tie' : ''} ${revealed && !won && !tie ? 'answer-lose' : ''}`}>
+              <p className={`answer-text ${lengthClass(answer.text)}`}>{answer.text || NO_ANSWER}</p>
+              {revealed ? (
+                <div className="answer-meta pop">
+                  <span className="answer-author">{nameOf(state.players, answer.authorId)}</span>
+                  <Points value={answer.points ?? 0} />
+                  {matchup.forfeit ? null : (
+                    <span className="answer-votes">
+                      {answer.votes} vote{answer.votes === 1 ? '' : 's'}
+                      {answer.voterIds?.length ? `: ${answer.voterIds.map((id) => nameOf(state.players, id)).join(', ')}` : ''}
+                    </span>
+                  )}
+                  {matchup.sweepIndex === i ? <span className="badge badge-sweep">Clean sweep!</span> : null}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
       <p className="hint">
-        {revealed ? (matchup.forfeit ? 'Win by forfeit' : '') : 'Vote for your favorite on your phone'}
+        {revealed ? resultHint : `Vote on your phone. The two answers split ${pool} points.`}
       </p>
     </div>
   );
@@ -134,32 +211,42 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
   const answers = revealed ? [...final.answers].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0)) : final.answers;
   return (
     <div className="stage">
-      <p className="eyebrow">Final round - everyone answers</p>
-      <h2 className="prompt">{final.prompt}</h2>
+      <p className="eyebrow rise">Final round · The Curveball</p>
+      <h2 className={`prompt rise ${revealed ? 'prompt-compact' : ''}`}>{final.prompt}</h2>
       {state.phase === 'finalAnswering' ? (
         <>
-          <p className="hint">Answer on your phone</p>
+          <p className="hint">Everyone answers. Sneak your secret word in for full points. Check your phone.</p>
           <PlayerChips players={state.players} showDone />
         </>
       ) : (
         <>
-          <div className="final-grid">
-            {answers.map((answer) => (
-              <div key={answer.key} className="answer-card final-card">
+          {/* Keyed so the cards re-enter in ranked order when results land. */}
+          <div
+            className={`final-grid ${answers.length > 6 ? 'final-grid-dense' : ''} ${revealed ? 'final-grid-results' : ''}`}
+            style={{ '--cols': answers.length <= 4 ? Math.max(answers.length, 1) : answers.length <= 6 ? 3 : answers.length <= 8 ? 4 : 5 } as CSSProperties}
+            key={revealed ? 'results' : 'voting'}
+          >
+            {answers.map((answer, i) => (
+              <div key={answer.key} className={`answer-card final-card rise ${revealed && i === 0 && answer.votes ? 'answer-win' : ''}`} style={stagger(i)}>
                 <p className="answer-text">{answer.text || NO_ANSWER}</p>
                 {revealed ? (
                   <div className="answer-meta">
                     <span className="answer-author">{nameOf(state.players, answer.authorId)}</span>
-                    <span className="answer-points">+{(answer.points ?? 0).toLocaleString()}</span>
+                    <Points value={answer.points ?? 0} />
                     <span className="answer-votes">
                       {answer.votes} vote{answer.votes === 1 ? '' : 's'}
                     </span>
+                    {answer.secretWord ? (
+                      <span className={`word-tag ${answer.usedWord ? '' : 'word-tag-missed'}`}>
+                        {answer.usedWord ? `Word: ${answer.secretWord}` : `Dodged "${answer.secretWord}" (half)`}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
             ))}
           </div>
-          {revealed ? null : <p className="hint">You have 3 votes. Spread them or stack them.</p>}
+          {revealed ? null : <p className="hint">You have 3 votes. Spread them or stack them. Each vote is worth 300.</p>}
         </>
       )}
     </div>
@@ -173,9 +260,11 @@ function Screen({ state }: { state: PublicState }): ReactElement | null {
     case 'answering':
       return (
         <div className="stage">
-          <p className="eyebrow">Round {state.round}</p>
-          <h2 className="prompt">Answer the prompts on your phone</h2>
-          <p className="hint">Names light up as answers come in</p>
+          <p className="eyebrow rise">Round {state.round}</p>
+          <h2 className="prompt rise">Answer the prompts on your phone</h2>
+          <p className="hint">
+            {state.players.filter((p) => p.done).length} of {state.players.length} players are done
+          </p>
           <PlayerChips players={state.players} showDone />
         </div>
       );
@@ -185,8 +274,8 @@ function Screen({ state }: { state: PublicState }): ReactElement | null {
     case 'roundScores':
       return (
         <div className="stage">
-          <p className="eyebrow">After round {state.round}</p>
-          <h2 className="prompt">Scores</h2>
+          <p className="eyebrow rise">After round {state.round}</p>
+          <h2 className="prompt rise">Scores</h2>
           <Scoreboard players={state.players} />
         </div>
       );
@@ -195,11 +284,19 @@ function Screen({ state }: { state: PublicState }): ReactElement | null {
     case 'finalResult':
       return <FinalRound state={state} />;
     case 'gameOver': {
-      const winner = [...state.players].sort((a, b) => b.score - a.score)[0];
+      const top = Math.max(...state.players.map((p) => p.score));
+      const winners = state.players.filter((p) => p.score === top);
+      const headline =
+        winners.length === 0
+          ? 'Nobody wins'
+          : winners.length === 1
+            ? `${winners[0]?.name} wins!`
+            : `${winners.map((p) => p.name).join(' and ')} tie!`;
       return (
         <div className="stage">
-          <p className="eyebrow">Game over</p>
-          <h2 className="prompt">{winner ? `${winner.name} wins!` : 'Nobody wins'}</h2>
+          <Confetti />
+          <p className="eyebrow rise">Game over</p>
+          <h2 className="prompt winner">{headline}</h2>
           <Scoreboard players={state.players} />
           <p className="hint">The VIP can start a new game from their phone</p>
         </div>
@@ -208,9 +305,34 @@ function Screen({ state }: { state: PublicState }): ReactElement | null {
   }
 }
 
+/**
+ * Identifies the current "scene". Changing it remounts the screen so entrance
+ * animations replay; voting and its result share a scene so the cards stay put
+ * while the reveal lands on them.
+ */
+function sceneKey(state: PublicState): string {
+  if (state.phase === 'voting' || state.phase === 'matchupResult') {
+    return `matchup-${state.round}-${state.matchup?.index ?? 0}`;
+  }
+  if (state.phase === 'finalVoting' || state.phase === 'finalResult') return 'final-answers';
+  return `${state.phase}-${state.round}`;
+}
+
+function loadSoundPref(): boolean {
+  try {
+    return localStorage.getItem(SOUND_PREF_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
 export function Host(): ReactElement {
   const { state, connected } = useGameConnection();
   const seconds = useSecondsLeft(state);
+  const [soundOn, setSoundOn] = useState(loadSoundPref);
+  const [unlocked, setUnlocked] = useState(audioReady);
+
+  useHostSounds(state, seconds, soundOn && unlocked);
 
   useEffect(() => {
     // Runs on every (re)connect so a server restart or wifi blip re-attaches the screen.
@@ -226,16 +348,55 @@ export function Host(): ReactElement {
     };
   }, []);
 
+  useEffect(() => {
+    // Browsers block audio until the page gets a click or key press.
+    const unlock = (): void => {
+      unlockAudio();
+      setUnlocked(true);
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  const toggleSound = (): void => {
+    // While audio is still locked the button reads "Click for sound", so that
+    // first click should only unlock (the window listener does it), not mute.
+    if (soundOn && !unlocked) return;
+    const next = !soundOn;
+    setSoundOn(next);
+    try {
+      localStorage.setItem(SOUND_PREF_KEY, next ? 'on' : 'off');
+    } catch {
+      // The toggle still works for this session without storage.
+    }
+  };
+
+  const inGame = state !== null && state.phase !== 'lobby';
+  const soundLabel = !soundOn ? 'Sound off' : unlocked ? 'Sound on' : 'Click for sound';
+
   return (
     <main className="host">
-      {state && state.phase !== 'lobby' ? (
-        <header className="host-bar">
-          <span className="host-brand">Zingers</span>
-          <span className="host-code">Room {state.code}</span>
-        </header>
-      ) : null}
-      {state && state.phase !== 'lobby' && state.phase !== 'gameOver' ? <Timer seconds={seconds} /> : null}
-      {state ? <Screen state={state} /> : <p className="hint">Setting up the room...</p>}
+      <header className="host-bar">
+        <span className="host-brand">{inGame ? 'Zingers' : ''}</span>
+        {/* The timer lives in the bar's middle column so it can never cover a title. */}
+        <span className="host-timer">{state && isTimedPhase(state.phase) ? <Timer seconds={seconds} /> : null}</span>
+        <span className="host-tools">
+          {inGame ? <span className="host-code">Room {state.code}</span> : null}
+          <button
+            // Only nudge in the lobby; mid-game a pulsing button would fight the timer for attention.
+            className={`sound-toggle ${soundOn && !unlocked && !inGame ? 'sound-toggle-nudge' : ''}`}
+            onClick={toggleSound}
+            aria-pressed={soundOn}
+          >
+            {soundLabel}
+          </button>
+        </span>
+      </header>
+      {state ? <Screen key={sceneKey(state)} state={state} /> : <p className="hint">Setting up the room...</p>}
       {connected ? null : <div className="offline">Reconnecting...</div>}
     </main>
   );

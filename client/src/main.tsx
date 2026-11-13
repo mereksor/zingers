@@ -2,6 +2,8 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Host } from './Host';
 import { Player } from './Player';
+// Bundled so the rounded typeface works offline and in every browser.
+import '@fontsource-variable/nunito';
 import './styles.css';
 
 const root = document.getElementById('root');
