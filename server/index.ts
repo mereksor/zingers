@@ -165,6 +165,14 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
+httpServer.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error;
+  // The usual cause is a second `npm start`; the game is then already up.
+  console.error(`Port ${PORT} is already in use, so Zingers is probably running already.`);
+  console.error(`  Open http://localhost:${PORT}/host, or stop the other copy with: lsof -ti:${PORT} | xargs kill`);
+  process.exit(1);
+});
+
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Zingers is running.`);
   console.log(`  Big screen (this computer): http://localhost:${PORT}/host`);
