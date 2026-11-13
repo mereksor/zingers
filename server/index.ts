@@ -28,6 +28,18 @@ const CODE_LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 
 const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 const app = express();
+// Lets the bot script find the open room by itself. Fine to expose: this only ever runs on a home network.
+app.get('/api/rooms', (_req, res) => {
+  res.json(
+    [...rooms.values()]
+      // Skip abandoned rooms that no screen or phone is connected to any more.
+      .filter(({ game }) => (io.sockets.adapter.rooms.get(game.code)?.size ?? 0) > 0)
+      .map(({ game }) => {
+        const state = game.publicState();
+        return { code: state.code, phase: state.phase, players: state.players.length };
+      }),
+  );
+});
 app.use(express.static(distDir));
 // /host and any other path load the same single-page app.
 app.use((_req, res) => res.sendFile(path.join(distDir, 'index.html')));
