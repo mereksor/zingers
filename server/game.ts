@@ -1,0 +1,560 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  FinalView,
+  JoinResult,
+  MatchupView,
+  Phase,
+  PrivateState,
+  PromptTodo,
+  PublicState,
+} from '../shared/types.js';
+import { loadPrompts } from './prompts.js';
+import {
+  FINAL_POINTS_PER_VOTE,
+  FINAL_VOTES_PER_PLAYER,
+  forfeitPoints,
+  pairPlayers,
+  scoreMatchup,
+  shuffle,
+} from './scoring.js';
+
+export const MIN_PLAYERS = 3;
+export const MAX_PLAYERS = 8;
+export const MAX_NAME_LENGTH = 12;
+export const MAX_ANSWER_LENGTH = 80;
+const HEAD_TO_HEAD_ROUNDS = 2;
+const FINAL_PROMPT_ID = 'final';
+
+export interface Timing {
+  answerMs: number;
+  voteMs: number;
+  resultMs: number;
+  scoresMs: number;
+  finalAnswerMs: number;
+  finalVoteMs: number;
+  finalResultMs: number;
+}
+
+export const DEFAULT_TIMING: Timing = {
+  answerMs: 90_000,
+  voteMs: 20_000,
+  resultMs: 7_000,
+  scoresMs: 8_000,
+  finalAnswerMs: 75_000,
+  finalVoteMs: 30_000,
+  finalResultMs: 12_000,
+};
+
+interface Player {
+  id: string;
+  name: string;
+  score: number;
+  connected: boolean;
+}
+
+interface Matchup {
+  id: string;
+  prompt: string;
+  authors: [string, string];
+  /** Null = not submitted yet. Empty string = ran out of time. */
+  answers: [string | null, string | null];
+  votes: Map<string, 0 | 1>;
+  points: [number, number] | null;
+  sweepIndex: number | null;
+  forfeit: boolean;
+}
+
+interface FinalRound {
+  prompt: string;
+  answers: Map<string, string | null>;
+  /** Author ids in display order, shuffled so position reveals nothing. */
+  order: string[];
+  votesByVoter: Map<string, string[]>;
+  resolved: boolean;
+}
+
+export type PublicGameState = Omit<PublicState, 'joinUrl'>;
+
+export class Game {
+  phase: Phase = 'lobby';
+  round = 0;
+  private players: Player[] = [];
+  private matchups: Matchup[] = [];
+  private matchupIndex = 0;
+  private final: FinalRound | null = null;
+  private deadline: number | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private deck: string[] = [];
+
+  constructor(
+    readonly code: string,
+    private readonly onChange: () => void,
+    private readonly timing: Timing = DEFAULT_TIMING,
+    private readonly promptSource: () => string[] = loadPrompts,
+  ) {}
+
+  // ---- Players -------------------------------------------------------------
+
+  join(rawName: string, existingId: string | null): JoinResult {
+    const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
+
+    const returning =
+      this.players.find((p) => p.id === existingId) ??
+      // Lets someone back in after clearing their browser or switching phones.
+      this.players.find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase());
+    if (returning) {
+      returning.connected = true;
+      this.onChange();
+      return { ok: true, playerId: returning.id };
+    }
+
+    if (this.phase !== 'lobby') return { ok: false, error: 'That game is already in progress.' };
+    if (!name) return { ok: false, error: 'Enter a name.' };
+    if (this.players.length >= MAX_PLAYERS) return { ok: false, error: 'That room is full.' };
+    if (this.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: 'Someone already has that name.' };
+    }
+
+    const player: Player = { id: randomUUID(), name, score: 0, connected: true };
+    this.players.push(player);
+    this.onChange();
+    return { ok: true, playerId: player.id };
+  }
+
+  disconnect(playerId: string): void {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player) return;
+    player.connected = false;
+    if (this.phase === 'lobby') {
+      this.players = this.players.filter((p) => p.id !== playerId);
+    }
+    // A dropped player must not stall a phase that was only waiting on them.
+    if (this.phase === 'answering' && this.allAnswered()) this.endAnswering();
+    else if (this.phase === 'voting' && this.votingDone()) this.resolveMatchup();
+    else if (this.phase === 'finalAnswering' && this.allFinalAnswered()) this.endFinalAnswering();
+    else if (this.phase === 'finalVoting' && this.finalVotingDone()) this.resolveFinal();
+    else this.onChange();
+  }
+
+  hasPlayer(playerId: string): boolean {
+    return this.players.some((p) => p.id === playerId);
+  }
+
+  get isEmpty(): boolean {
+    return this.players.every((p) => !p.connected);
+  }
+
+  private get vipId(): string | null {
+    return (this.players.find((p) => p.connected) ?? this.players[0])?.id ?? null;
+  }
+
+  private isConnected(playerId: string): boolean {
+    return this.players.find((p) => p.id === playerId)?.connected ?? false;
+  }
+
+  private addScore(playerId: string, points: number): void {
+    const player = this.players.find((p) => p.id === playerId);
+    if (player) player.score += points;
+  }
+
+  // ---- Flow ----------------------------------------------------------------
+
+  start(byId: string): string | null {
+    if (byId !== this.vipId) return 'Only the VIP can start the game.';
+    if (this.phase !== 'lobby') return 'The game has already started.';
+    if (this.players.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
+
+    for (const p of this.players) p.score = 0;
+    this.deck = shuffle(this.promptSource());
+    this.startRound(1);
+    return null;
+  }
+
+  playAgain(byId: string): string | null {
+    if (byId !== this.vipId) return 'Only the VIP can restart.';
+    if (this.phase !== 'gameOver') return 'The game is not over yet.';
+    this.clearTimer();
+    this.players = this.players.filter((p) => p.connected);
+    for (const p of this.players) p.score = 0;
+    this.phase = 'lobby';
+    this.round = 0;
+    this.matchups = [];
+    this.final = null;
+    this.onChange();
+    return null;
+  }
+
+  dispose(): void {
+    this.clearTimer();
+  }
+
+  private startRound(round: number): void {
+    this.round = round;
+    const ids = this.players.map((p) => p.id);
+
+    if (round <= HEAD_TO_HEAD_ROUNDS) {
+      this.matchups = pairPlayers(shuffle(ids)).map((pair): Matchup => ({
+        id: randomUUID(),
+        prompt: this.drawPrompt(),
+        // Coin flip so screen position does not follow the pairing order.
+        authors: Math.random() < 0.5 ? pair : [pair[1], pair[0]],
+        answers: [null, null],
+        votes: new Map(),
+        points: null,
+        sweepIndex: null,
+        forfeit: false,
+      }));
+      this.matchupIndex = 0;
+      this.phase = 'answering';
+      this.setTimer(this.timing.answerMs, () => this.endAnswering());
+    } else {
+      this.final = {
+        prompt: this.drawPrompt(),
+        answers: new Map(ids.map((id) => [id, null])),
+        order: shuffle(ids),
+        votesByVoter: new Map(ids.map((id) => [id, []])),
+        resolved: false,
+      };
+      this.phase = 'finalAnswering';
+      this.setTimer(this.timing.finalAnswerMs, () => this.endFinalAnswering());
+    }
+    this.onChange();
+  }
+
+  private drawPrompt(): string {
+    if (this.deck.length === 0) this.deck = shuffle(this.promptSource());
+    const raw = this.deck.pop() ?? 'Say something funny';
+    const names = this.players.map((p) => p.name);
+    return raw.replaceAll('{name}', () => names[Math.floor(Math.random() * names.length)] ?? 'someone');
+  }
+
+  // ---- Answering -----------------------------------------------------------
+
+  answer(playerId: string, promptId: string, text: string): string | null {
+    const clean = text.trim().slice(0, MAX_ANSWER_LENGTH);
+    if (!clean) return 'Type an answer first.';
+
+    if (this.phase === 'answering') {
+      const matchup = this.matchups.find((m) => m.id === promptId);
+      const slot = matchup ? matchup.authors.indexOf(playerId) : -1;
+      if (!matchup || slot < 0) return 'That prompt is not yours.';
+      if (matchup.answers[slot] !== null) return 'You already answered that one.';
+      matchup.answers[slot] = clean;
+      if (this.allAnswered()) this.endAnswering();
+      else this.onChange();
+      return null;
+    }
+
+    if (this.phase === 'finalAnswering' && this.final && promptId === FINAL_PROMPT_ID) {
+      if (!this.final.answers.has(playerId)) return 'You are not in this round.';
+      if (this.final.answers.get(playerId) !== null) return 'You already answered.';
+      this.final.answers.set(playerId, clean);
+      if (this.allFinalAnswered()) this.endFinalAnswering();
+      else this.onChange();
+      return null;
+    }
+
+    return 'Answers are closed.';
+  }
+
+  private allAnswered(): boolean {
+    return this.matchups.every((m) =>
+      m.authors.every((author, i) => m.answers[i] !== null || !this.isConnected(author)),
+    );
+  }
+
+  private endAnswering(): void {
+    this.clearTimer();
+    for (const m of this.matchups) {
+      m.answers = [m.answers[0] ?? '', m.answers[1] ?? ''];
+    }
+    this.matchupIndex = 0;
+    this.beginMatchup();
+  }
+
+  // ---- Head-to-head voting -------------------------------------------------
+
+  private get currentMatchup(): Matchup | null {
+    return this.matchups[this.matchupIndex] ?? null;
+  }
+
+  private beginMatchup(): void {
+    const matchup = this.currentMatchup;
+    if (!matchup) return;
+    if (!matchup.answers[0] || !matchup.answers[1]) {
+      matchup.forfeit = true;
+      this.resolveMatchup();
+      return;
+    }
+    this.phase = 'voting';
+    this.setTimer(this.timing.voteMs, () => this.resolveMatchup());
+    if (this.votingDone()) this.resolveMatchup();
+    else this.onChange();
+  }
+
+  vote(playerId: string, choice: number): string | null {
+    const matchup = this.currentMatchup;
+    if (this.phase !== 'voting' || !matchup) return 'Voting is closed.';
+    if (!this.hasPlayer(playerId)) return 'You are not in this game.';
+    if (matchup.authors.includes(playerId)) return 'You cannot vote on your own matchup.';
+    if (matchup.votes.has(playerId)) return 'You already voted.';
+    if (choice !== 0 && choice !== 1) return 'Pick one of the two answers.';
+    matchup.votes.set(playerId, choice);
+    if (this.votingDone()) this.resolveMatchup();
+    else this.onChange();
+    return null;
+  }
+
+  private votingDone(): boolean {
+    const matchup = this.currentMatchup;
+    if (!matchup) return true;
+    return this.players
+      .filter((p) => p.connected && !matchup.authors.includes(p.id))
+      .every((p) => matchup.votes.has(p.id));
+  }
+
+  private resolveMatchup(): void {
+    this.clearTimer();
+    const matchup = this.currentMatchup;
+    if (!matchup) return;
+
+    if (matchup.forfeit) {
+      const win = forfeitPoints(this.round);
+      matchup.points = [matchup.answers[0] ? win : 0, matchup.answers[1] ? win : 0];
+    } else {
+      const tally: [number, number] = [0, 0];
+      for (const choice of matchup.votes.values()) tally[choice] += 1;
+      const score = scoreMatchup(tally, this.round);
+      matchup.points = score.points;
+      matchup.sweepIndex = score.sweepIndex;
+    }
+    this.addScore(matchup.authors[0], matchup.points[0]);
+    this.addScore(matchup.authors[1], matchup.points[1]);
+
+    this.phase = 'matchupResult';
+    this.setTimer(this.timing.resultMs, () => this.nextMatchup());
+    this.onChange();
+  }
+
+  private nextMatchup(): void {
+    this.matchupIndex += 1;
+    if (this.matchupIndex < this.matchups.length) {
+      this.beginMatchup();
+      return;
+    }
+    this.phase = 'roundScores';
+    this.setTimer(this.timing.scoresMs, () => this.startRound(this.round + 1));
+    this.onChange();
+  }
+
+  // ---- Final round ---------------------------------------------------------
+
+  private allFinalAnswered(): boolean {
+    const final = this.final;
+    if (!final) return true;
+    return [...final.answers].every(([id, text]) => text !== null || !this.isConnected(id));
+  }
+
+  private endFinalAnswering(): void {
+    this.clearTimer();
+    const final = this.final;
+    if (!final) return;
+    for (const [id, text] of final.answers) final.answers.set(id, text ?? '');
+    this.phase = 'finalVoting';
+    this.setTimer(this.timing.finalVoteMs, () => this.resolveFinal());
+    if (this.finalVotingDone()) this.resolveFinal();
+    else this.onChange();
+  }
+
+  private finalKey(authorId: string): string {
+    return `a${this.final?.order.indexOf(authorId) ?? -1}`;
+  }
+
+  /** Answers a voter may pick: not their own, and not blank. */
+  private votableFor(voterId: string): string[] {
+    const final = this.final;
+    if (!final) return [];
+    return final.order.filter((id) => id !== voterId && Boolean(final.answers.get(id)));
+  }
+
+  private finalVotesLeft(voterId: string): number {
+    if (this.votableFor(voterId).length === 0) return 0;
+    const used = this.final?.votesByVoter.get(voterId)?.length ?? 0;
+    return Math.max(0, FINAL_VOTES_PER_PLAYER - used);
+  }
+
+  finalVote(playerId: string, key: string): string | null {
+    const final = this.final;
+    if (this.phase !== 'finalVoting' || !final) return 'Voting is closed.';
+    const cast = final.votesByVoter.get(playerId);
+    if (!cast) return 'You are not in this round.';
+    const authorId = this.votableFor(playerId).find((id) => this.finalKey(id) === key);
+    if (!authorId) return 'You cannot vote for that answer.';
+    if (cast.length >= FINAL_VOTES_PER_PLAYER) return 'You are out of votes.';
+    cast.push(authorId);
+    if (this.finalVotingDone()) this.resolveFinal();
+    else this.onChange();
+    return null;
+  }
+
+  private finalVotingDone(): boolean {
+    return this.players.filter((p) => p.connected).every((p) => this.finalVotesLeft(p.id) === 0);
+  }
+
+  private finalTally(): Map<string, number> {
+    const tally = new Map<string, number>();
+    for (const cast of this.final?.votesByVoter.values() ?? []) {
+      for (const authorId of cast) tally.set(authorId, (tally.get(authorId) ?? 0) + 1);
+    }
+    return tally;
+  }
+
+  private resolveFinal(): void {
+    this.clearTimer();
+    const final = this.final;
+    if (!final) return;
+    for (const [authorId, votes] of this.finalTally()) {
+      this.addScore(authorId, votes * FINAL_POINTS_PER_VOTE);
+    }
+    final.resolved = true;
+    this.phase = 'finalResult';
+    this.setTimer(this.timing.finalResultMs, () => {
+      this.phase = 'gameOver';
+      this.onChange();
+    });
+    this.onChange();
+  }
+
+  // ---- Timers --------------------------------------------------------------
+
+  private setTimer(ms: number, onExpire: () => void): void {
+    this.clearTimer();
+    this.deadline = Date.now() + ms;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.deadline = null;
+      onExpire();
+    }, ms);
+  }
+
+  private clearTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.deadline = null;
+  }
+
+  // ---- Views ---------------------------------------------------------------
+
+  private isDone(playerId: string): boolean {
+    switch (this.phase) {
+      case 'answering':
+        return this.matchups.every((m) => {
+          const slot = m.authors.indexOf(playerId);
+          return slot < 0 || m.answers[slot] !== null;
+        });
+      case 'voting': {
+        const m = this.currentMatchup;
+        return !m || m.authors.includes(playerId) || m.votes.has(playerId);
+      }
+      case 'finalAnswering':
+        return this.final?.answers.get(playerId) !== null;
+      case 'finalVoting':
+        return this.finalVotesLeft(playerId) === 0;
+      default:
+        return false;
+    }
+  }
+
+  private matchupView(): MatchupView | null {
+    const m = this.currentMatchup;
+    if (!m || (this.phase !== 'voting' && this.phase !== 'matchupResult')) return null;
+    const reveal = this.phase === 'matchupResult';
+    return {
+      index: this.matchupIndex,
+      total: this.matchups.length,
+      prompt: m.prompt,
+      sweepIndex: reveal ? m.sweepIndex : null,
+      forfeit: m.forfeit,
+      answers: m.answers.map((text, i) => {
+        const voterIds = [...m.votes].filter(([, choice]) => choice === i).map(([id]) => id);
+        return {
+          text: text ?? '',
+          authorId: reveal ? (m.authors[i] ?? null) : null,
+          votes: reveal ? voterIds.length : null,
+          points: reveal ? (m.points?.[i] ?? 0) : null,
+          voterIds: reveal ? voterIds : null,
+        };
+      }),
+    };
+  }
+
+  private finalView(): FinalView | null {
+    const final = this.final;
+    if (!final || !['finalAnswering', 'finalVoting', 'finalResult'].includes(this.phase)) return null;
+    if (this.phase === 'finalAnswering') return { prompt: final.prompt, answers: [] };
+    const tally = this.finalTally();
+    return {
+      prompt: final.prompt,
+      answers: final.order.map((authorId) => {
+        const votes = tally.get(authorId) ?? 0;
+        return {
+          key: this.finalKey(authorId),
+          text: final.answers.get(authorId) ?? '',
+          authorId: final.resolved ? authorId : null,
+          votes: final.resolved ? votes : null,
+          points: final.resolved ? votes * FINAL_POINTS_PER_VOTE : null,
+        };
+      }),
+    };
+  }
+
+  publicState(): PublicGameState {
+    const vipId = this.vipId;
+    return {
+      code: this.code,
+      phase: this.phase,
+      round: this.round,
+      players: this.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        score: p.score,
+        connected: p.connected,
+        isVip: p.id === vipId,
+        done: this.isDone(p.id),
+      })),
+      msLeft: this.deadline === null ? null : Math.max(0, this.deadline - Date.now()),
+      matchup: this.matchupView(),
+      final: this.finalView(),
+      minPlayers: MIN_PLAYERS,
+      maxPlayers: MAX_PLAYERS,
+    };
+  }
+
+  privateState(playerId: string): PrivateState {
+    const todo: PromptTodo[] = [];
+    if (this.phase === 'answering') {
+      for (const m of this.matchups) {
+        const slot = m.authors.indexOf(playerId);
+        if (slot >= 0 && m.answers[slot] === null) todo.push({ promptId: m.id, text: m.prompt });
+      }
+    } else if (this.phase === 'finalAnswering' && this.final?.answers.get(playerId) === null) {
+      todo.push({ promptId: FINAL_PROMPT_ID, text: this.final.prompt });
+    }
+
+    const m = this.phase === 'voting' ? this.currentMatchup : null;
+    const isAuthor = m ? m.authors.includes(playerId) : false;
+    const voteChoice = m?.votes.get(playerId) ?? null;
+    const inFinalVote = this.phase === 'finalVoting' && this.final !== null;
+
+    return {
+      playerId,
+      todo,
+      isAuthor,
+      voteChoice,
+      canVote: m !== null && !isAuthor && voteChoice === null,
+      votesLeft: inFinalVote ? this.finalVotesLeft(playerId) : 0,
+      ownFinalKey: this.final ? this.finalKey(playerId) : null,
+      finalVotes: (this.final?.votesByVoter.get(playerId) ?? []).map((id) => this.finalKey(id)),
+    };
+  }
+}

@@ -1,0 +1,113 @@
+export type Phase =
+  | 'lobby'
+  | 'answering'
+  | 'voting'
+  | 'matchupResult'
+  | 'roundScores'
+  | 'finalAnswering'
+  | 'finalVoting'
+  | 'finalResult'
+  | 'gameOver';
+
+export interface PlayerView {
+  id: string;
+  name: string;
+  score: number;
+  connected: boolean;
+  isVip: boolean;
+  /** Finished whatever the current phase asks of them (answering or voting). */
+  done: boolean;
+}
+
+export interface MatchupAnswerView {
+  /** Empty string means the player did not answer. */
+  text: string;
+  /** Null until the result is revealed, so nobody can peek at authorship. */
+  authorId: string | null;
+  votes: number | null;
+  points: number | null;
+  voterIds: string[] | null;
+}
+
+export interface MatchupView {
+  index: number;
+  total: number;
+  prompt: string;
+  answers: MatchupAnswerView[];
+  sweepIndex: number | null;
+  forfeit: boolean;
+}
+
+export interface FinalAnswerView {
+  key: string;
+  text: string;
+  authorId: string | null;
+  votes: number | null;
+  points: number | null;
+}
+
+export interface FinalView {
+  prompt: string;
+  answers: FinalAnswerView[];
+}
+
+export interface PublicState {
+  code: string;
+  phase: Phase;
+  round: number;
+  players: PlayerView[];
+  /** Time left in the current phase, measured when the state was sent. */
+  msLeft: number | null;
+  matchup: MatchupView | null;
+  final: FinalView | null;
+  joinUrl: string;
+  minPlayers: number;
+  maxPlayers: number;
+}
+
+export interface PromptTodo {
+  promptId: string;
+  text: string;
+}
+
+export interface PrivateState {
+  playerId: string;
+  todo: PromptTodo[];
+  canVote: boolean;
+  isAuthor: boolean;
+  voteChoice: number | null;
+  votesLeft: number;
+  ownFinalKey: string | null;
+  finalVotes: string[];
+}
+
+export interface JoinRequest {
+  code: string;
+  name: string;
+  playerId: string | null;
+}
+
+export type JoinResult = { ok: true; playerId: string } | { ok: false; error: string };
+
+export interface AnswerRequest {
+  promptId: string;
+  text: string;
+}
+
+/** Null means success; a string is an error message to show the player. */
+export type Ack = (error: string | null) => void;
+
+export interface ServerToClientEvents {
+  state: (state: PublicState) => void;
+  private: (state: PrivateState) => void;
+}
+
+export interface ClientToServerEvents {
+  'host:create': (savedCode: string | null, ack: (code: string) => void) => void;
+  'player:join': (req: JoinRequest, ack: (res: JoinResult) => void) => void;
+  'player:start': (ack: Ack) => void;
+  'player:answer': (req: AnswerRequest, ack: Ack) => void;
+  'player:vote': (choice: number, ack: Ack) => void;
+  'player:finalVote': (key: string, ack: Ack) => void;
+  'player:playAgain': (ack: Ack) => void;
+}
