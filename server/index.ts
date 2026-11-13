@@ -66,8 +66,8 @@ function broadcast(code: string): void {
   }
 }
 
-function createRoom(): Room {
-  const code = newCode();
+function createRoom(requestedCode?: string): Room {
+  const code = requestedCode ?? newCode();
   const room: Room = { game: new Game(code, () => broadcast(code), TIMING), emptySince: null };
   rooms.set(code, room);
   return room;
@@ -90,7 +90,10 @@ io.on('connection', (socket) => {
 
   socket.on('host:create', (savedCode, ack) => {
     // A refreshed host tab picks its room back up instead of orphaning the players.
-    const room = (savedCode ? rooms.get(savedCode) : undefined) ?? createRoom();
+    // If the server restarted, the room is gone but the big screen still shows its code.
+    // Recreating it under the same code keeps what people see (and the QR) valid.
+    const reusable = typeof savedCode === 'string' && /^[A-Z]{4}$/.test(savedCode) ? savedCode : undefined;
+    const room = (reusable ? rooms.get(reusable) : undefined) ?? createRoom(reusable);
     socket.data.code = room.game.code;
     void socket.join(room.game.code);
     ack(room.game.code);
