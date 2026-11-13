@@ -35,8 +35,14 @@ function saveSession(session: Session | null): void {
   }
 }
 
+/** Room code carried by the QR link (`/?code=ABCD`), if any. */
+function codeFromUrl(): string {
+  const raw = new URLSearchParams(window.location.search).get('code') ?? '';
+  return raw.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+}
+
 function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => void; error: string | null }): ReactElement {
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(codeFromUrl);
   const [name, setName] = useState('');
 
   const submit = (event: FormEvent): void => {
@@ -244,7 +250,13 @@ export function Player(): ReactElement {
     // Every new socket has to re-identify itself, including after a wifi drop.
     const rejoin = (): void => {
       const saved = loadSession();
-      if (saved) join(saved.code, saved.name, saved.playerId, true);
+      const scanned = codeFromUrl();
+      // Scanning a different room's QR means a new game, not a return to the old one.
+      if (saved && scanned && scanned !== saved.code) {
+        saveSession(null);
+        setSession(null);
+        setJoined(false);
+      } else if (saved) join(saved.code, saved.name, saved.playerId, true);
       else setJoined(false);
     };
     socket.on('connect', rejoin);

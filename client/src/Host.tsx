@@ -1,4 +1,5 @@
-import { useEffect, type ReactElement } from 'react';
+import QRCode from 'qrcode';
+import { useEffect, useState, type ReactElement } from 'react';
 import type { PlayerView, PublicState } from '../../shared/types';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 
@@ -42,6 +43,25 @@ function Scoreboard({ players }: { players: PlayerView[] }): ReactElement {
   );
 }
 
+function JoinQr({ url }: { url: string }): ReactElement | null {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    QRCode.toDataURL(url, { margin: 1, width: 480, color: { dark: '#1b1440', light: '#fff8e7' } })
+      .then((dataUrl) => {
+        if (!cancelled) setSrc(dataUrl);
+      })
+      // The typed address and code are still on screen, so a failed QR is not fatal.
+      .catch(() => setSrc(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  return src ? <img className="qr" src={src} alt="QR code to join this room" /> : null;
+}
+
 function Lobby({ state }: { state: PublicState }): ReactElement {
   const missing = state.minPlayers - state.players.length;
   const vip = state.players.find((p) => p.isVip);
@@ -49,10 +69,13 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
     <div className="stage">
       <h1 className="logo">Zingers</h1>
       <p className="lead">
-        On your phone, go to <strong>{state.joinUrl.replace('http://', '')}</strong>
+        Scan to join, or go to <strong>{state.joinUrl.replace('http://', '')}</strong>
       </p>
-      <div className="room-code" aria-label="Room code">
-        {state.code}
+      <div className="join-row">
+        <JoinQr url={`${state.joinUrl}/?code=${state.code}`} />
+        <div className="room-code" aria-label="Room code">
+          {state.code}
+        </div>
       </div>
       <PlayerChips players={state.players} showDone={false} />
       <p className="hint">

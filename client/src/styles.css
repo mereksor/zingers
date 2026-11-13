@@ -136,6 +136,21 @@ ol {
   color: var(--cool);
 }
 
+.join-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4vw;
+}
+
+.qr {
+  width: clamp(9rem, 16vw, 15rem);
+  height: auto;
+  border-radius: var(--radius);
+  box-shadow: 0.5rem 0.5rem 0 var(--hot);
+}
+
 .room-code {
   font-size: clamp(4rem, 12vw, 11rem);
   font-weight: 900;
