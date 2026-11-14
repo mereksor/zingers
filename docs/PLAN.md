@@ -35,8 +35,8 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
   returns everyone to the lobby from any point. Players can change their name in the lobby
   and after a game.
 - **Narrator:** the big screen reads prompts, answers and results aloud. The voice is Kokoro,
-  an open-source model the server runs locally (`server/tts.ts`, British `bm_george` by
-  default; `ZINGERS_VOICE=bf_emma npm start` picks another, `ZINGERS_NO_VOICE=1` turns it
+  an open-source model the server runs locally (`server/tts.ts`, British `bf_emma` by
+  default; `ZINGERS_VOICE=bm_george npm start` picks another, `ZINGERS_NO_VOICE=1` turns it
   off). The model downloads once (about 90 MB). If it is not ready, the browser's built-in
   voice takes over.
 - **Music:** original loops generated in code (`client/src/music.ts`) play in the lobby and

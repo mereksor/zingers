@@ -5,8 +5,8 @@
 const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 export const VOICES = ['bm_george', 'bm_fable', 'bm_lewis', 'bm_daniel', 'bf_emma', 'bf_isabella', 'bf_alice', 'bf_lily'] as const;
 export type VoiceId = (typeof VOICES)[number];
-/** British by default. Change with ZINGERS_VOICE, for example ZINGERS_VOICE=bf_emma npm start. */
-export const DEFAULT_VOICE: VoiceId = VOICES.find((voice) => voice === process.env.ZINGERS_VOICE) ?? 'bm_george';
+/** British female by default. Change with ZINGERS_VOICE, for example ZINGERS_VOICE=bm_george npm start. */
+export const DEFAULT_VOICE: VoiceId = VOICES.find((voice) => voice === process.env.ZINGERS_VOICE) ?? 'bf_emma';
 
 const MAX_TEXT_LENGTH = 300;
 const CACHE_LIMIT = 300;
