@@ -56,13 +56,35 @@ function Timer({ seconds }: { seconds: number | null }): ReactElement | null {
   return <div className={`timer ${seconds <= 10 ? 'timer-low' : ''}`}>{seconds}</div>;
 }
 
-function PlayerChips({ players, showDone }: { players: PlayerView[]; showDone: boolean }): ReactElement {
+function PlayerChips({ players, showDone, removable = false }: { players: PlayerView[]; showDone: boolean; removable?: boolean }): ReactElement {
+  // Two clicks to remove, so brushing the trackpad over a name cannot drop someone.
+  const [arming, setArming] = useState<string | null>(null);
+
+  const remove = (id: string): void => {
+    if (arming !== id) {
+      setArming(id);
+      return;
+    }
+    setArming(null);
+    socket.emit('room:kick', id, () => undefined);
+  };
+
   return (
     <ul className="chips">
       {players.map((p) => (
         <li key={p.id} className={`chip ${showDone && p.done ? 'chip-done' : ''} ${p.connected ? '' : 'chip-away'}`}>
           {p.name}
           {p.isVip && !showDone ? <span className="chip-tag">VIP</span> : null}
+          {removable ? (
+            <button
+              className={`chip-remove ${arming === p.id ? 'chip-remove-armed' : ''}`}
+              onClick={() => remove(p.id)}
+              onBlur={() => setArming(null)}
+              aria-label={arming === p.id ? `Confirm removing ${p.name}` : `Remove ${p.name}`}
+            >
+              {arming === p.id ? 'Remove?' : '×'}
+            </button>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -153,7 +175,7 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
           {state.code}
         </div>
       </div>
-      <PlayerChips players={state.players} showDone={false} />
+      <PlayerChips players={state.players} showDone={false} removable />
       <p className="hint">
         {missing > 0
           ? `Waiting for ${missing} more player${missing === 1 ? '' : 's'} (${state.minPlayers} to ${state.maxPlayers})`
@@ -188,6 +210,8 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
           const won = revealed && (answer.points ?? 0) > (matchup.answers[1 - i]?.points ?? 0);
           return (
             <div key={i} className={`answer-card answer-${i} slide-${i} ${won ? 'answer-win' : ''} ${tie ? 'answer-tie' : ''} ${revealed && !won && !tie ? 'answer-lose' : ''}`}>
+              {/* The letter matches the phone's buttons, and tells two identical answers apart. */}
+              <span className="answer-letter">{i === 0 ? 'A' : 'B'}</span>
               <p className={`answer-text ${lengthClass(answer.text)}`}>{answer.text || NO_ANSWER}</p>
               {revealed ? (
                 <div className="answer-meta pop">
@@ -444,6 +468,11 @@ export function Host(): ReactElement {
         {/* The timer lives in the bar's middle column so it can never cover a title. */}
         <span className="host-timer">{state && isTimedPhase(state.phase) ? <Timer seconds={seconds} /> : null}</span>
         <span className="host-tools">
+          {inGame && state.phase !== 'gameOver' ? (
+            <button className="sound-toggle" onClick={() => socket.emit('room:skip', () => undefined)}>
+              Skip
+            </button>
+          ) : null}
           {inGame ? <RestartButton /> : null}
           {narrationSupported() ? (
             <button className="sound-toggle" onClick={toggleVoice} aria-pressed={voiceOn}>

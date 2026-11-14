@@ -184,6 +184,43 @@ io.on('connection', (socket) => {
   socket.on('player:finalVote', (key, ack) => withPlayer(ack, (game, id) => game.finalVote(id, String(key))));
   socket.on('player:rename', (name, ack) => withPlayer(ack, (game, id) => game.rename(id, String(name ?? ''))));
 
+  socket.on('player:finalUnvote', (ack) => withPlayer(ack, (game, id) => game.finalUnvote(id)));
+
+  socket.on('room:skip', (ack) => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
+      if (!room) reply('You are not connected to a game.');
+      else if (socket.data.isHost) reply(room.game.skip(null));
+      else if (socket.data.playerId) reply(room.game.skip(socket.data.playerId));
+      else reply('Only the big screen or the VIP can skip.');
+    });
+  });
+
+  socket.on('room:kick', (playerId, ack) => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const code = socket.data.code;
+      const room = code ? rooms.get(code) : undefined;
+      if (!room || !code || !socket.data.isHost) {
+        reply('Only the big screen can remove players.');
+        return;
+      }
+      const problem = room.game.kick(String(playerId));
+      if (!problem) {
+        // Tell that phone, and stop treating its connection as the removed player.
+        for (const socketId of io.sockets.adapter.rooms.get(code) ?? []) {
+          const other = io.sockets.sockets.get(socketId);
+          if (other && other.data.playerId === playerId) {
+            other.data.playerId = null;
+            other.data.code = null;
+            other.emit('kicked');
+            void other.leave(code);
+          }
+        }
+      }
+      reply(problem);
+    });
+  });
+
   socket.on('room:restart', (ack) => {
     guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
       const room = socket.data.code ? rooms.get(socket.data.code) : undefined;

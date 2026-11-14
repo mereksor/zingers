@@ -32,6 +32,12 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
 - **Narrator:** the big screen reads prompts, answers and results aloud using the browser's
   built-in voices (`client/src/narrator.ts`; the `VoiceEngine` interface is the place to plug
   in a neural voice model later).
+- **Host controls:** the big screen has Skip (ends the current step early; the VIP can not
+  skip from their phone yet, only restart) and, in the lobby, a remove button on each name.
+- **Late joiners** can join a game in progress: they vote at once and get prompts from the
+  next round. In the final round they get a ballot but no answer.
+- **A/B labels** mark the two answers on the big screen and the phone. Final-round votes can
+  be undone one at a time until the last player finishes.
 - **Dropped phones:** a player who disconnects is waited for 12 seconds before the game moves
   on without them, so a locked screen or Wi-Fi blip does not end a vote early.
 
@@ -66,10 +72,8 @@ Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> r
 
 ## Roadmap (ideas to build together)
 
-1. Audience mode (players beyond 10 vote but don't answer)
-2. A host "announcer" with text-to-speech
+1. A neural narrator voice (for example Kokoro running in the browser) behind `VoiceEngine`
+2. Audience mode (players beyond 10 vote but don't answer)
 3. Custom prompt packs picked in the lobby, and a prompt-writing screen
 4. Settings in the lobby: timers, rounds, family-friendly filter
-5. Host controls on the big screen (skip, pause, kick), and letting latecomers join mid-game
-7. A neural narrator voice (for example Kokoro running in the browser) behind `VoiceEngine`
-6. Undo for final-round votes, and A/B labels on matchup cards
+5. Pause, and removing a player mid-game

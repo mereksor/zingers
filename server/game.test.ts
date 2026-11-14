@@ -90,11 +90,11 @@ describe('Game flow', () => {
     expect(game.start(ids[1] as string)).toMatch(/VIP/);
   });
 
-  it('rejects duplicate names and late joiners', () => {
+  it('rejects duplicate names, before and during a game', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
     expect(game.join('ann', null)).toEqual({ ok: false, error: 'Someone already has that name.' });
     game.start(ids[0] as string);
-    expect(game.join('Dee', null).ok).toBe(false);
+    expect(game.join('BO', null)).toEqual({ ok: false, error: 'Someone already has that name.' });
   });
 
   it('plays a full game from lobby to game over', () => {
@@ -394,6 +394,83 @@ describe('Dropped phones, restart and rename', () => {
     expect(game.rename(bo, 'Bob')).toMatch(/between games/);
   });
 
+  it('lets a latecomer vote at once and gives them prompts from the next round', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    const joined = game.join('Late', null);
+    if (!joined.ok) throw new Error(joined.error);
+    const late = joined.playerId;
+    // Round 1 prompts were already dealt, so there is nothing for them to answer yet.
+    expect(game.privateState(late).todo).toHaveLength(0);
+    expect(game.privateState(late).inRound).toBe(false);
+    expect(game.publicState().players.find((p) => p.id === late)?.done).toBe(true);
+
+    answerAll(game, ids);
+    expect(game.phase).toBe('voting');
+    expect(game.privateState(late).canVote).toBe(true);
+    expect(game.vote(late, 0)).toBeNull();
+
+    const everyone = [...ids, late];
+    while (game.phase !== 'answering') {
+      if (game.phase === 'voting') for (const id of everyone) if (game.privateState(id).canVote) game.vote(id, 0);
+      vi.advanceTimersByTime(100);
+    }
+    expect(game.round).toBe(2);
+    expect(game.privateState(late).todo).toHaveLength(2);
+    expect(game.privateState(late).inRound).toBe(true);
+  });
+
+  it('gives a latecomer a ballot but no answer in the final round', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    game.skip(null);
+    while (game.phase !== 'finalAnswering') game.skip(null);
+    const joined = game.join('Late', null);
+    if (!joined.ok) throw new Error(joined.error);
+    const late = joined.playerId;
+    answerAll(game, ids);
+    expect(game.phase).toBe('finalVoting');
+    expect(game.publicState().final?.answers).toHaveLength(3);
+    expect(game.privateState(late).votesLeft).toBe(3);
+
+    const target = game.publicState().final?.answers[0]?.key as string;
+    expect(game.finalVote(late, target)).toBeNull();
+    expect(game.finalUnvote(late)).toBeNull();
+    expect(game.privateState(late).votesLeft).toBe(3);
+    expect(game.finalUnvote(late)).toMatch(/no votes/);
+  });
+
+  it('skips through every step of a game', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    expect(game.skip(null)).toMatch(/nothing to skip/);
+    game.start(ids[0] as string);
+    expect(game.skip(ids[1] as string)).toMatch(/VIP/);
+    const seen: string[] = [];
+    let steps = 0;
+    while (game.phase !== 'gameOver') {
+      seen.push(game.phase);
+      expect(game.skip(steps % 2 === 0 ? null : (ids[0] as string))).toBeNull();
+      steps += 1;
+      if (steps > 100) throw new Error('skip never reached the end');
+    }
+    // Nobody answered anything here, so the two voting steps have nothing to vote on and pass by themselves.
+    for (const phase of ['answering', 'matchupResult', 'roundScores', 'finalAnswering', 'finalResult']) {
+      expect(seen).toContain(phase);
+    }
+    // A skipped timer must not fire later and push the finished game somewhere else.
+    vi.advanceTimersByTime(60_000);
+    expect(game.phase).toBe('gameOver');
+  });
+
+  it('removes a player between games only', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
+    expect(game.kick(ids[3] as string)).toBeNull();
+    expect(game.publicState().players.map((p) => p.name)).toEqual(['Ann', 'Bo', 'Cy']);
+    expect(game.kick('nobody')).toMatch(/already left/);
+    game.start(ids[0] as string);
+    expect(game.kick(ids[2] as string)).toMatch(/between games/);
+  });
+
   it('always finishes, with consistent points, under random drops and rejoins', () => {
     for (let seed = 1; seed <= 40; seed++) {
       // Seeded so a failure can be replayed.
@@ -428,6 +505,11 @@ describe('Dropped phones, restart and rename', () => {
             game.disconnect(id);
             away.add(id);
           }
+        } else if (roll < 0.1) {
+          game.skip(null);
+        } else if (roll < 0.11 && ids.length < MAX_PLAYERS) {
+          const late = game.join(`Late${ids.length}`, null);
+          if (late.ok) ids.push(late.playerId);
         } else if (roll < 0.25) {
           vi.advanceTimersByTime(Math.floor(random() * 250));
         } else if (!away.has(id)) {
@@ -446,7 +528,7 @@ describe('Dropped phones, restart and rename', () => {
         if (game.phase === 'matchupResult' && matchup) {
           const votes = matchup.answers.reduce((sum, a) => sum + (a.votes ?? 0), 0);
           // Nobody votes twice and authors never vote: at most everyone except the two authors.
-          expect(votes, `seed ${seed}`).toBeLessThanOrEqual(size - 2);
+          expect(votes, `seed ${seed}`).toBeLessThanOrEqual(ids.length - 2);
         }
       }
 

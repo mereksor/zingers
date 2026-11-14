@@ -81,6 +81,8 @@ export interface PromptTodo {
 
 export interface PrivateState {
   playerId: string;
+  /** False for someone who joined after this round's prompts were dealt. */
+  inRound: boolean;
   todo: PromptTodo[];
   canVote: boolean;
   isAuthor: boolean;
@@ -109,6 +111,8 @@ export type Ack = (error: string | null) => void;
 export interface ServerToClientEvents {
   state: (state: PublicState) => void;
   private: (state: PrivateState) => void;
+  /** Sent to a phone whose player was removed from the room. */
+  kicked: () => void;
 }
 
 export interface ClientToServerEvents {
@@ -121,6 +125,11 @@ export interface ClientToServerEvents {
   'player:rename': (name: string, ack: Ack) => void;
   /** Does nothing but reply, so a client can tell a live connection from a dead one. */
   'net:check': (ack: () => void) => void;
+  'player:finalUnvote': (ack: Ack) => void;
+  /** Ends the current step early. Allowed for the big screen and for the VIP. */
+  'room:skip': (ack: Ack) => void;
+  /** Removes a player between games. Big screen only. */
+  'room:kick': (playerId: string, ack: Ack) => void;
   /** Back to the lobby from anywhere. Allowed for the big screen and for the VIP. */
   'room:restart': (ack: Ack) => void;
 }

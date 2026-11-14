@@ -100,7 +100,7 @@ export function lineFor(before: PublicState, state: PublicState): string | null 
 
     case 'voting': {
       const [a, b] = state.matchup?.answers ?? [];
-      return `${state.matchup?.prompt}. ${spoken(a?.text ?? '')}. Or. ${spoken(b?.text ?? '')}. Vote now.`;
+      return `${state.matchup?.prompt}. A: ${spoken(a?.text ?? '')}. Or B: ${spoken(b?.text ?? '')}. Vote now.`;
     }
 
     case 'matchupResult': {

@@ -848,3 +848,72 @@ form.panel {
   display: flex;
   justify-content: center;
 }
+
+/* ---- Skip, remove, and A/B labels ---- */
+
+.chip-remove {
+  font: inherit;
+  font-size: 0.8em;
+  font-weight: 900;
+  margin-left: 0.5em;
+  min-width: 1.7em;
+  min-height: 1.7em;
+  padding: 0 0.4em;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.chip-remove:hover,
+.chip-remove-armed {
+  background: var(--hot);
+  color: #fff;
+}
+
+.answer-card {
+  position: relative;
+}
+
+.answer-letter {
+  position: absolute;
+  top: 0.5em;
+  left: 0.6em;
+  width: 1.7em;
+  height: 1.7em;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 900;
+  color: #fff;
+}
+
+.answer-0 .answer-letter {
+  background: var(--hot);
+}
+
+.answer-1 .answer-letter {
+  /* Darker than --cool so the white letter stays readable. */
+  background: #17706e;
+}
+
+.vote-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 1.6em;
+  height: 1.6em;
+  margin-right: 0.6em;
+  border-radius: 50%;
+  font-size: 0.85em;
+  color: #fff;
+  vertical-align: middle;
+}
+
+.vote-0 .vote-letter {
+  background: var(--hot);
+}
+
+.vote-1 .vote-letter {
+  background: #17706e;
+}

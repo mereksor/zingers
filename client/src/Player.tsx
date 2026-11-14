@@ -268,7 +268,10 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
         // Keyed so the text box resets when the next prompt arrives.
         <AnswerForm key={next.promptId} todo={next} remaining={priv.todo.length} />
       ) : (
-        <Waiting title="Answers in!" detail="Waiting on everyone else" />
+        <Waiting
+          title={priv.inRound ? 'Answers in!' : "You're in!"}
+          detail={priv.inRound ? 'Waiting on everyone else' : 'You joined mid-round. You can vote now, and you get prompts next round.'}
+        />
       );
     }
     case 'voting': {
@@ -284,6 +287,7 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
               className={`button vote-button vote-${i}`}
               onClick={() => sendAction((ack) => socket.emit('player:vote', i, ack), setVoteProblem)}
             >
+              <span className="vote-letter">{i === 0 ? 'A' : 'B'}</span>
               {answer.text}
             </button>
           ))}
@@ -315,6 +319,11 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
                 </button>
               );
             })}
+          {priv.finalVotes.length > 0 ? (
+            <button className="button-quiet" onClick={() => sendAction((ack) => socket.emit('player:finalUnvote', ack), setVoteProblem)}>
+              Undo last vote
+            </button>
+          ) : null}
         </div>
       );
     }
@@ -399,10 +408,20 @@ export function Player(): ReactElement {
       } else if (saved) join(saved.code, saved.name, saved.playerId, true);
       else setJoined(false);
     };
+    // Removed from the lobby by the big screen: forget the seat so this phone does not rejoin by itself.
+    const onKicked = (): void => {
+      saveSession(null);
+      setSession(null);
+      setJoined(false);
+      setRejoining(false);
+      setError('You were removed from the room. You can join again.');
+    };
     socket.on('connect', rejoin);
+    socket.on('kicked', onKicked);
     if (socket.connected) rejoin();
     return () => {
       socket.off('connect', rejoin);
+      socket.off('kicked', onKicked);
     };
   }, [join]);
 

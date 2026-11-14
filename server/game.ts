@@ -121,7 +121,6 @@ export class Game {
       return { ok: true, playerId: returning.id };
     }
 
-    if (this.phase !== 'lobby') return { ok: false, error: 'That game is already in progress.' };
     if (!name) return { ok: false, error: 'Enter a name.' };
     if (this.players.length >= MAX_PLAYERS) return { ok: false, error: 'That room is full.' };
     if (this.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
@@ -130,6 +129,11 @@ export class Game {
 
     const player: Player = { id: randomUUID(), name, score: 0, connected: true, awaySince: null };
     this.players.push(player);
+    // Someone arriving mid-game can vote right away and gets prompts from the next round.
+    // In the final round that means a ballot but no answer of their own.
+    if (this.final && (this.phase === 'finalAnswering' || this.phase === 'finalVoting')) {
+      this.final.votesByVoter.set(player.id, []);
+    }
     this.onChange();
     return { ok: true, playerId: player.id };
   }
@@ -163,6 +167,15 @@ export class Game {
     else if (this.phase === 'finalAnswering' && this.allFinalAnswered()) this.endFinalAnswering();
     else if (this.phase === 'finalVoting' && this.finalVotingDone()) this.resolveFinal();
     else this.onChange();
+  }
+
+  /** Removes a player from the lobby (a mistyped name, or someone who left). */
+  kick(playerId: string): string | null {
+    if (this.phase !== 'lobby' && this.phase !== 'gameOver') return 'Players can only be removed between games.';
+    if (!this.hasPlayer(playerId)) return 'That player has already left.';
+    this.players = this.players.filter((p) => p.id !== playerId);
+    this.onChange();
+    return null;
   }
 
   rename(playerId: string, rawName: string): string | null {
@@ -236,6 +249,43 @@ export class Game {
     this.final = null;
     this.onChange();
     return null;
+  }
+
+  /**
+   * Ends the current step early: stops waiting for answers or votes, or moves
+   * past a results screen. `byId` is a player (must be the VIP) or null for the big screen.
+   */
+  skip(byId: string | null): string | null {
+    if (byId !== null && byId !== this.vipId) return 'Only the VIP can skip.';
+    switch (this.phase) {
+      case 'answering':
+        this.endAnswering();
+        return null;
+      case 'voting':
+        this.resolveMatchup();
+        return null;
+      case 'matchupResult':
+        this.clearTimer();
+        this.nextMatchup();
+        return null;
+      case 'roundScores':
+        this.clearTimer();
+        this.startRound(this.round + 1);
+        return null;
+      case 'finalAnswering':
+        this.endFinalAnswering();
+        return null;
+      case 'finalVoting':
+        this.resolveFinal();
+        return null;
+      case 'finalResult':
+        this.clearTimer();
+        this.phase = 'gameOver';
+        this.onChange();
+        return null;
+      default:
+        return 'There is nothing to skip right now.';
+    }
   }
 
   dispose(): void {
@@ -436,9 +486,21 @@ export class Game {
   }
 
   private finalVotesLeft(voterId: string): number {
+    // No ballot means they are not part of this round, so nothing waits on them.
+    if (!this.final?.votesByVoter.has(voterId)) return 0;
     if (this.votableFor(voterId).length === 0) return 0;
     const used = this.final?.votesByVoter.get(voterId)?.length ?? 0;
     return Math.max(0, FINAL_VOTES_PER_PLAYER - used);
+  }
+
+  /** Takes back the most recent final-round vote, for a mis-tap. */
+  finalUnvote(playerId: string): string | null {
+    const cast = this.final?.votesByVoter.get(playerId);
+    if (this.phase !== 'finalVoting' || !cast) return 'Voting is closed.';
+    if (cast.length === 0) return 'You have no votes to take back.';
+    cast.pop();
+    this.onChange();
+    return null;
   }
 
   finalVote(playerId: string, key: string): string | null {
@@ -625,6 +687,10 @@ export class Game {
 
     return {
       playerId,
+      inRound:
+        this.phase === 'finalAnswering' || this.phase === 'finalVoting' || this.phase === 'finalResult'
+          ? (this.final?.answers.has(playerId) ?? false)
+          : this.matchups.some((mu) => mu.authors.includes(playerId)),
       todo,
       isAuthor,
       voteChoice,
