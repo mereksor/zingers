@@ -111,6 +111,7 @@ ol {
 .host-bar {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
+  column-gap: 1.2em;
   align-items: center;
   min-height: 3em;
   font-weight: 900;
@@ -916,4 +917,58 @@ form.panel {
 
 .vote-1 .vote-letter {
   background: #17706e;
+}
+
+/* ---- Packs, settings and final-round rules ---- */
+
+.lobby-settings {
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.lobby-settings strong {
+  color: var(--accent);
+}
+
+.twist {
+  font-size: 1.5em;
+  font-weight: 800;
+}
+
+.twist-key {
+  display: inline-block;
+  margin-left: 0.25em;
+  padding: 0.05em 0.5em;
+  border-radius: 0.4em;
+  background: var(--accent);
+  color: var(--bg);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.twist-banned {
+  background: var(--hot);
+  color: #fff;
+  text-decoration: line-through;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  text-align: left;
+  padding: 0.9rem;
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.settings select.input {
+  font-size: 1.05rem;
+  padding: 0.6rem 0.8rem;
+}
+
+.settings-note {
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+  margin-bottom: 0.3rem;
 }

@@ -1,3 +1,5 @@
+import type { FinalMode, FinalTwist } from './twist.js';
+
 export type Phase =
   | 'lobby'
   | 'answering'
@@ -47,15 +49,30 @@ export interface FinalAnswerView {
   authorId: string | null;
   votes: number | null;
   points: number | null;
-  /** The word this author was asked to sneak in. Hidden until results. */
+  /** 'secret' twist only: the word this author was given. Hidden until results. */
   secretWord: string | null;
-  /** Whether the answer actually contains the secret word. Hidden until results. */
-  usedWord: boolean | null;
+  /** Whether the answer follows the round's rule. Hidden until results. */
+  followedRule: boolean | null;
 }
 
 export interface FinalView {
   prompt: string;
+  /** The round's rule as the whole room may see it (a secret word stays null here). */
+  twist: FinalTwist;
   answers: FinalAnswerView[];
+}
+
+export interface PackInfo {
+  id: string;
+  name: string;
+  description: string;
+  mature: boolean;
+  count: number;
+}
+
+export interface GameSettings {
+  packId: string;
+  finalMode: FinalMode;
 }
 
 export interface PublicState {
@@ -67,6 +84,8 @@ export interface PublicState {
   msLeft: number | null;
   matchup: MatchupView | null;
   final: FinalView | null;
+  settings: GameSettings;
+  packs: PackInfo[];
   joinUrl: string;
   minPlayers: number;
   maxPlayers: number;
@@ -75,8 +94,8 @@ export interface PublicState {
 export interface PromptTodo {
   promptId: string;
   text: string;
-  /** Curveball round only: the word to sneak in. Optional, but skipping it halves the answer's points. */
-  secretWord: string | null;
+  /** Final round only: the rule for this player's answer. Optional, but breaking it halves the answer's points. */
+  twist: FinalTwist | null;
 }
 
 export interface PrivateState {
@@ -128,6 +147,8 @@ export interface ClientToServerEvents {
   'player:finalUnvote': (ack: Ack) => void;
   /** Ends the current step early. Allowed for the big screen and for the VIP. */
   'room:skip': (ack: Ack) => void;
+  /** Lobby only: choose the prompt pack and the final round. Big screen or VIP. */
+  'room:settings': (settings: Partial<GameSettings>, ack: Ack) => void;
   /** Removes a player between games. Big screen only. */
   'room:kick': (playerId: string, ack: Ack) => void;
   /** Back to the lobby from anywhere. Allowed for the big screen and for the VIP. */

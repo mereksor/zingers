@@ -21,17 +21,26 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
   The two answers split `1000 x round` points by vote share. Winning every vote
   (with at least 2 voters) adds a clean-sweep bonus of `250 x round`.
   If one player left it blank, the other wins by forfeit (`500 x round`).
-- **Final round, the Curveball:** one prompt, everyone answers, and each player gets a
-  different secret word to sneak into their answer. Each player gets 3 votes to spread
-  across other players' answers (stacking allowed). Each vote received = 300 points,
-  or 150 if the answer dodged its secret word. Words are revealed with the results.
+- **Final round:** one prompt, everyone answers, with a rule that changes from game to game
+  (`shared/twist.ts`). Same Word: everyone must include one shared word. The Curveball: each
+  player gets a different secret word. Three Words: exactly three words. Letter Ban: one
+  letter is off limits. Rules are never enforced on input; an answer that breaks the rule
+  earns 150 per vote instead of 300. The VIP picks the final round in the lobby, or leaves
+  it on Surprise (random, never the same twice in a row).
+- **Prompt packs:** one JSON file per pack in `prompts/packs/` (`name`, `description`,
+  `mature`, `prompts`). General is the default; School, Food, Work and After Dark (18+) are
+  themed. The VIP picks the pack in the lobby. Drop in a new file to add a pack, no restart.
 - Highest score wins. VIP can play again (back to lobby, new players can join).
 - **Restart:** the big screen and the VIP's phone each have a two-step Restart button that
   returns everyone to the lobby from any point. Players can change their name in the lobby
   and after a game.
-- **Narrator:** the big screen reads prompts, answers and results aloud using the browser's
-  built-in voices (`client/src/narrator.ts`; the `VoiceEngine` interface is the place to plug
-  in a neural voice model later).
+- **Narrator:** the big screen reads prompts, answers and results aloud. The voice is Kokoro,
+  an open-source model the server runs locally (`server/tts.ts`, British `bm_george` by
+  default; `ZINGERS_VOICE=bf_emma npm start` picks another, `ZINGERS_NO_VOICE=1` turns it
+  off). The model downloads once (about 90 MB). If it is not ready, the browser's built-in
+  voice takes over.
+- **Music:** original loops generated in code (`client/src/music.ts`) play in the lobby and
+  during answer timers, and duck under the narrator.
 - **Host controls:** the big screen has Skip (ends the current step early; the VIP can not
   skip from their phone yet, only restart) and, in the lobby, a remove button on each name.
 - **Late joiners** can join a game in progress: they vote at once and get prompts from the
@@ -50,7 +59,7 @@ server/scoring.ts  Pure scoring + pairing functions (unit tested)
 server/prompts.ts  Loads prompts/prompts.json fresh each game
 shared/types.ts    Types shared by server and client (socket events, state views)
 client/src/        React app: /host = big screen, / = phone controller
-prompts/prompts.json  Original prompt pack; {name} is replaced with a random player
+prompts/packs/*.json  Prompt packs; {name} is replaced with a random player
 prompts/words.json    Secret words for the Curveball round
 client/src/sound.ts   Synthesized sound effects (Web Audio, no audio files)
 scripts/bots.ts       Fake players: npm run bots -- CODE 10 start
@@ -72,7 +81,6 @@ Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> r
 
 ## Roadmap (ideas to build together)
 
-1. A neural narrator voice (for example Kokoro running in the browser) behind `VoiceEngine`
 2. Audience mode (players beyond 10 vote but don't answer)
 3. Custom prompt packs picked in the lobby, and a prompt-writing screen
 4. Settings in the lobby: timers, rounds, family-friendly filter

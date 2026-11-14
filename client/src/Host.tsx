@@ -1,6 +1,8 @@
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
-import type { PlayerView, PublicState } from '../../shared/types';
+import type { FinalView, PlayerView, PublicState } from '../../shared/types';
+import { TWIST_INFO } from '../../shared/twist';
+import { useMusic } from './music';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 import { narrationSupported, useNarration } from './narrator';
 import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
@@ -9,6 +11,7 @@ import { useWakeLock } from './wake';
 const HOST_CODE_KEY = 'zingers-host-code';
 const SOUND_PREF_KEY = 'zingers-sound';
 const VOICE_PREF_KEY = 'zingers-voice';
+const MUSIC_PREF_KEY = 'zingers-music';
 const NO_ANSWER = '(no answer)';
 const CONFETTI_COLORS = ['var(--accent)', 'var(--hot)', 'var(--cool)', 'var(--good)', 'var(--ink)'];
 
@@ -176,6 +179,11 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
         </div>
       </div>
       <PlayerChips players={state.players} showDone={false} removable />
+      <p className="lobby-settings">
+        Prompts: <strong>{state.packs.find((pack) => pack.id === state.settings.packId)?.name ?? 'General'}</strong>
+        <span aria-hidden="true"> · </span>
+        Final round: <strong>{state.settings.finalMode === 'random' ? 'Surprise' : TWIST_INFO[state.settings.finalMode].title}</strong>
+      </p>
       <p className="hint">
         {missing > 0
           ? `Waiting for ${missing} more player${missing === 1 ? '' : 's'} (${state.minPlayers} to ${state.maxPlayers})`
@@ -239,6 +247,32 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
   );
 }
 
+/** Spells out the final round's rule in type big enough to read from the couch. */
+function TwistBanner({ twist }: { twist: FinalView['twist'] }): ReactElement {
+  switch (twist.kind) {
+    case 'shared':
+      return (
+        <p className="twist rise">
+          Every answer has to include <strong className="twist-key">{twist.word}</strong>
+        </p>
+      );
+    case 'secret':
+      return <p className="twist rise">Your phone has a secret word. Sneak it into your answer.</p>;
+    case 'three':
+      return (
+        <p className="twist rise">
+          Answer in exactly <strong className="twist-key">three words</strong>
+        </p>
+      );
+    case 'banned':
+      return (
+        <p className="twist rise">
+          No answers containing the letter <strong className="twist-key twist-banned">{twist.letter}</strong>
+        </p>
+      );
+  }
+}
+
 function FinalRound({ state }: { state: PublicState }): ReactElement | null {
   const final = state.final;
   if (!final) return null;
@@ -246,11 +280,12 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
   const answers = revealed ? [...final.answers].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0)) : final.answers;
   return (
     <div className="stage">
-      <p className="eyebrow rise">Final round · The Curveball</p>
+      <p className="eyebrow rise">Final round · {TWIST_INFO[final.twist.kind].title}</p>
       <h2 className={`prompt rise ${revealed ? 'prompt-compact' : ''}`}>{final.prompt}</h2>
       {state.phase === 'finalAnswering' ? (
         <>
-          <p className="hint">Everyone answers. Sneak your secret word in for full points. Check your phone.</p>
+          <TwistBanner twist={final.twist} />
+          <p className="hint">Break the rule and each vote you get is worth half.</p>
           <PlayerChips players={state.players} showDone />
         </>
       ) : (
@@ -271,9 +306,15 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
                     <span className="answer-votes">
                       {answer.votes} vote{answer.votes === 1 ? '' : 's'}
                     </span>
-                    {answer.secretWord ? (
-                      <span className={`word-tag ${answer.usedWord ? '' : 'word-tag-missed'}`}>
-                        {answer.usedWord ? `Word: ${answer.secretWord}` : `Dodged "${answer.secretWord}" (half)`}
+                    {answer.text ? (
+                      <span className={`word-tag ${answer.followedRule ? '' : 'word-tag-missed'}`}>
+                        {answer.secretWord
+                          ? answer.followedRule
+                            ? `Word: ${answer.secretWord}`
+                            : `Dodged "${answer.secretWord}" (half)`
+                          : answer.followedRule
+                            ? 'Followed the rule'
+                            : 'Broke the rule (half)'}
                       </span>
                     ) : null}
                   </div>
@@ -281,7 +322,7 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
               </div>
             ))}
           </div>
-          {revealed ? null : <p className="hint">You have 3 votes. Spread them or stack them. Each vote is worth 300.</p>}
+          {revealed ? null : <p className="hint">You have 3 votes. Each is worth 300, or 150 for an answer that broke the rule.</p>}
         </>
       )}
     </div>
@@ -401,11 +442,13 @@ export function Host(): ReactElement {
   const seconds = useSecondsLeft(state);
   const [soundOn, setSoundOn] = useState(() => loadPref(SOUND_PREF_KEY));
   const [voiceOn, setVoiceOn] = useState(() => loadPref(VOICE_PREF_KEY));
+  const [musicOn, setMusicOn] = useState(() => loadPref(MUSIC_PREF_KEY));
   const [unlocked, setUnlocked] = useState(audioReady);
 
   useHostSounds(state, seconds, soundOn && unlocked);
   // Speech is blocked until the page has had a click, same as sound.
   useNarration(state, voiceOn && unlocked);
+  useMusic(state, musicOn && soundOn && unlocked);
   useWakeLock();
 
   useEffect(() => {
@@ -447,6 +490,11 @@ export function Host(): ReactElement {
     savePref(SOUND_PREF_KEY, next);
   };
 
+  const toggleMusic = (): void => {
+    setMusicOn(!musicOn);
+    savePref(MUSIC_PREF_KEY, !musicOn);
+  };
+
   const toggleVoice = (): void => {
     setVoiceOn(!voiceOn);
     savePref(VOICE_PREF_KEY, !voiceOn);
@@ -479,6 +527,9 @@ export function Host(): ReactElement {
               {voiceOn ? 'Narrator on' : 'Narrator off'}
             </button>
           ) : null}
+          <button className="sound-toggle" onClick={toggleMusic} aria-pressed={musicOn}>
+            {musicOn ? 'Music on' : 'Music off'}
+          </button>
           <button
             // Only nudge in the lobby; mid-game a pulsing button would fight the timer for attention.
             className={`sound-toggle ${soundOn && !unlocked && !inGame ? 'sound-toggle-nudge' : ''}`}

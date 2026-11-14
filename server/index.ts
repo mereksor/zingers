@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import type { ClientToServerEvents, JoinResult, ServerToClientEvents } from '../shared/types.js';
 import { DEFAULT_TIMING, Game, type Timing } from './game.js';
+import { DEFAULT_VOICE, VOICES, synthesize, ttsReady, warmUpTts, type VoiceId } from './tts.js';
 
 interface SocketData {
   code: string | null;
@@ -41,6 +42,28 @@ app.get('/api/rooms', (_req, res) => {
         return { code: state.code, phase: state.phase, players: state.players.length };
       }),
   );
+});
+// Narrator audio for the big screen. 503 means "not ready", and the page falls back to the browser's own voice.
+app.get('/api/tts', (req, res) => {
+  const text = typeof req.query.text === 'string' ? req.query.text : '';
+  const asked = typeof req.query.voice === 'string' ? req.query.voice : '';
+  const voice: VoiceId = VOICES.find((id) => id === asked) ?? DEFAULT_VOICE;
+  if (!ttsReady() || !text.trim()) {
+    res.status(503).end();
+    return;
+  }
+  synthesize(text, voice)
+    .then((wav) => {
+      if (!wav) res.status(503).end();
+      else res.type('audio/wav').set('Cache-Control', 'public, max-age=3600').send(wav);
+    })
+    .catch((error: unknown) => {
+      console.error('Narrator voice failed for one line:', error);
+      res.status(503).end();
+    });
+});
+app.get('/api/tts/status', (_req, res) => {
+  res.json({ ready: ttsReady(), voice: DEFAULT_VOICE, voices: VOICES });
 });
 app.use(express.static(distDir));
 // /host and any other path load the same single-page app.
@@ -221,6 +244,20 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('room:settings', (settings, ack) => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
+      const change = {
+        ...(typeof settings?.packId === 'string' ? { packId: settings.packId } : {}),
+        ...(typeof settings?.finalMode === 'string' ? { finalMode: settings.finalMode } : {}),
+      };
+      if (!room) reply('You are not connected to a game.');
+      else if (socket.data.isHost) reply(room.game.configure(null, change));
+      else if (socket.data.playerId) reply(room.game.configure(socket.data.playerId, change));
+      else reply('Only the big screen or the VIP can change the settings.');
+    });
+  });
+
   socket.on('room:restart', (ack) => {
     guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
       const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
@@ -285,4 +322,6 @@ httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Zingers is running.`);
   console.log(`  Big screen (this computer): http://localhost:${PORT}/host`);
   console.log(`  Phones (same Wi-Fi):        ${joinUrl}`);
+  if (process.env.ZINGERS_NO_VOICE) console.log('  Narrator voice: browser voice (ZINGERS_NO_VOICE is set).');
+  else warmUpTts();
 });

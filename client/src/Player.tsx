@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import type { JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
+import type { GameSettings, JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
+import { TWIST_INFO, TWIST_KINDS, followsTwist, twistRule, type FinalMode } from '../../shared/twist';
 import { sendAction, socket, useGameConnection, useSecondsLeft } from './socket';
 import { useWakeLock } from './wake';
 
@@ -91,8 +92,8 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const word = todo.secretWord;
-  const hasWord = !word || text.toLowerCase().includes(word.toLowerCase());
+  const twist = todo.twist;
+  const obeys = twist ? followsTwist(text, twist) : true;
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
@@ -102,12 +103,14 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
   return (
     <form className="panel" onSubmit={submit}>
       {remaining > 1 ? <p className="eyebrow">{remaining} prompts left</p> : null}
-      {word ? <p className="eyebrow">Curveball round</p> : null}
+      {twist ? <p className="eyebrow">Final round · {TWIST_INFO[twist.kind].title}</p> : null}
       <h2 className="phone-prompt">{todo.text}</h2>
-      {word ? (
-        <p className={`secret-word ${hasWord ? 'secret-word-used' : ''}`}>
-          Sneak in your secret word: <strong>{word}</strong>
-          <span className="secret-word-note">{hasWord ? 'Nice. Full points per vote.' : 'Skip it and your votes are worth half.'}</span>
+      {twist ? (
+        <p className={`secret-word ${obeys ? 'secret-word-used' : ''}`}>
+          <strong>{twistRule(twist)}</strong>
+          <span className="secret-word-note">
+            {obeys ? 'Nice. Full points per vote.' : 'You can send anything, but breaking the rule halves your votes.'}
+          </span>
         </p>
       ) : null}
       <textarea
@@ -207,6 +210,46 @@ function NameEditor({ current, onRenamed }: { current: string; onRenamed: (name:
   );
 }
 
+/** The VIP's lobby controls: which prompt pack to play and how the final round works. */
+function SettingsPicker({ state }: { state: PublicState }): ReactElement {
+  const [error, setError] = useState<string | null>(null);
+  const change = (settings: Partial<GameSettings>): void => {
+    sendAction((ack) => socket.emit('room:settings', settings, ack), setError);
+  };
+  const pack = state.packs.find((item) => item.id === state.settings.packId);
+
+  return (
+    <div className="settings">
+      <label className="field">
+        Prompt pack
+        <select className="input" value={state.settings.packId} onChange={(e) => change({ packId: e.target.value })}>
+          {state.packs.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name} ({item.count}){item.mature ? ' 18+' : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+      {pack?.description ? <p className="settings-note">{pack.description}</p> : null}
+      <label className="field">
+        Final round
+        <select className="input" value={state.settings.finalMode} onChange={(e) => change({ finalMode: e.target.value as FinalMode })}>
+          <option value="random">Surprise me</option>
+          {TWIST_KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {TWIST_INFO[kind].title}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="settings-note">
+        {state.settings.finalMode === 'random' ? 'A different final round each game.' : TWIST_INFO[state.settings.finalMode].blurb}
+      </p>
+      {error ? <p className="error">{error}</p> : null}
+    </div>
+  );
+}
+
 /** Mid-game restart for the VIP. Two taps, so a thumb slip cannot end the game. */
 function RestartControl(): ReactElement {
   const [arming, setArming] = useState(false);
@@ -253,9 +296,15 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
                 {missing > 0 ? `Need ${missing} more player${missing === 1 ? '' : 's'}` : 'Start when everyone has joined'}
               </p>
               <VipButton label="Start game" event="player:start" disabled={missing > 0} />
+              <SettingsPicker state={state} />
             </>
           ) : (
-            <p className="hint">Waiting for the VIP to start</p>
+            <>
+              <p className="hint">Waiting for the VIP to start</p>
+              <p className="hint">
+                {state.packs.find((pack) => pack.id === state.settings.packId)?.name ?? 'General'} prompts
+              </p>
+            </>
           )}
           <NameEditor current={me?.name ?? ''} onRenamed={onRenamed} />
         </div>

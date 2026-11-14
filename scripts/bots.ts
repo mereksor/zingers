@@ -4,6 +4,7 @@
 // or add `start` (`npm run bots -- ABCD 10 start`) to have the first bot start the game.
 import { io, type Socket } from 'socket.io-client';
 import type { ClientToServerEvents, PrivateState, PublicState, ServerToClientEvents } from '../shared/types';
+import type { FinalTwist } from '../shared/twist';
 
 // Arguments can come in any order: a 4-letter room code, a bot count, and `start`.
 // With no code (or a wrong one) the bots join the one room that is waiting in its lobby.
@@ -61,6 +62,17 @@ const pick = <T>(items: readonly T[]): T => items[Math.floor(Math.random() * ite
 const quip = (): string => pick(process.env.BOTS_LONG ? QUIPS.filter((q) => q.length > 60) : QUIPS);
 const noop = (): void => undefined;
 
+/** An answer that follows the final round's rule, so bots show both the kept and the broken case. */
+function obey(twist: FinalTwist | null): string {
+  if (!twist) return quip();
+  if (twist.kind === 'three') return pick(['Forty angry bees', 'My uncle Gary', 'Soup, but angry']);
+  if (twist.kind === 'banned') {
+    const safe = QUIPS.filter((q) => !q.toLowerCase().includes((twist.letter ?? '').toLowerCase()));
+    return safe.length ? pick(safe) : 'Hmm';
+  }
+  return `${quip()}, plus one ${twist.word}`;
+}
+
 for (let i = 0; i < count; i++) {
   const name = NAMES[i % NAMES.length] as string;
   const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(url);
@@ -88,7 +100,7 @@ for (let i = 0; i < count; i++) {
     setTimeout(() => {
       const todo = priv.todo[0];
       if (todo) {
-        const text = todo.secretWord && Math.random() < 0.75 ? `${quip()}, plus one ${todo.secretWord}` : quip();
+        const text = Math.random() < 0.75 ? obey(todo.twist) : quip();
         socket.emit('player:answer', { promptId: todo.promptId, text }, noop);
       }
       else if (priv.canVote) socket.emit('player:vote', Math.random() < 0.5 ? 0 : 1, noop);

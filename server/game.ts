@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type {
   FinalView,
+  GameSettings,
   JoinResult,
   MatchupView,
+  PackInfo,
   Phase,
   PrivateState,
   PromptTodo,
   PublicState,
 } from '../shared/types.js';
-import { loadPrompts, loadWords } from './prompts.js';
+import { TWIST_KINDS, followsTwist, type FinalTwist, type TwistKind } from '../shared/twist.js';
+import { DEFAULT_PACK, listPacks, loadPrompts, loadWords } from './prompts.js';
 import {
   FINAL_POINTS_PER_VOTE,
   FINAL_POINTS_PER_VOTE_NO_WORD,
@@ -25,6 +28,8 @@ export const MAX_NAME_LENGTH = 12;
 export const MAX_ANSWER_LENGTH = 80;
 const HEAD_TO_HEAD_ROUNDS = 2;
 const FINAL_PROMPT_ID = 'final';
+// Common letters, so avoiding one actually takes some thought.
+const BANNED_LETTERS = ['E', 'A', 'O', 'S', 'T'];
 
 export interface Timing {
   answerMs: number;
@@ -75,8 +80,11 @@ interface Matchup {
 interface FinalRound {
   prompt: string;
   answers: Map<string, string | null>;
-  /** Curveball twist: the word each player has to work into their answer. */
+  kind: TwistKind;
+  /** The word each player is asked to include: all different for 'secret', all the same for 'shared'. */
   words: Map<string, string>;
+  /** 'banned' twist: the letter nobody may use. */
+  letter: string | null;
   /** Author ids in display order, shuffled so position reveals nothing. */
   order: string[];
   votesByVoter: Map<string, string[]>;
@@ -101,9 +109,48 @@ export class Game {
     readonly code: string,
     private readonly onChange: () => void,
     private readonly timing: Timing = DEFAULT_TIMING,
-    private readonly promptSource: () => string[] = loadPrompts,
+    private readonly promptSource: (packId: string) => string[] = loadPrompts,
     private readonly wordSource: () => string[] = loadWords,
+    private readonly packSource: () => PackInfo[] = listPacks,
   ) {}
+
+  // ---- Settings ------------------------------------------------------------
+
+  private settings: GameSettings = { packId: DEFAULT_PACK, finalMode: 'random' };
+  private lastTwist: TwistKind | null = null;
+
+  /** Chooses the prompt pack and final round. `byId` is a player (must be the VIP) or null for the big screen. */
+  configure(byId: string | null, change: Partial<GameSettings>): string | null {
+    if (byId !== null && byId !== this.vipId) return 'Only the VIP can change the settings.';
+    if (this.phase !== 'lobby') return 'Settings can only be changed in the lobby.';
+    if (change.packId !== undefined) {
+      if (!this.packSource().some((pack) => pack.id === change.packId)) return 'That prompt pack does not exist.';
+      if (change.packId !== this.settings.packId) {
+        this.settings.packId = change.packId;
+        // Leftover cards from the previous pack must not leak into this one.
+        this.deck = [];
+      }
+    }
+    if (change.finalMode !== undefined) {
+      if (change.finalMode !== 'random' && !TWIST_KINDS.includes(change.finalMode)) return 'That final round does not exist.';
+      this.settings.finalMode = change.finalMode;
+    }
+    this.onChange();
+    return null;
+  }
+
+  private pickTwist(): TwistKind {
+    if (this.settings.finalMode !== 'random') return this.settings.finalMode;
+    // Avoid the same final round twice in a row in one room.
+    const options = TWIST_KINDS.filter((kind) => kind !== this.lastTwist);
+    return options[Math.floor(Math.random() * options.length)] ?? 'shared';
+  }
+
+  private twistFor(playerId: string): FinalTwist | null {
+    const final = this.final;
+    if (!final) return null;
+    return { kind: final.kind, word: final.words.get(playerId) ?? null, letter: final.letter };
+  }
 
   // ---- Players -------------------------------------------------------------
 
@@ -314,11 +361,22 @@ export class Game {
       this.phase = 'answering';
       this.setTimer(this.timing.answerMs, () => this.endAnswering());
     } else {
+      const kind = this.pickTwist();
+      this.lastTwist = kind;
       const words = shuffle(this.wordSource());
+      const wordFor = (i: number): string | null =>
+        kind === 'secret' ? (words[i % words.length] ?? null) : kind === 'shared' ? (words[0] ?? null) : null;
+      const wordEntries: [string, string][] = [];
+      ids.forEach((id, i) => {
+        const word = wordFor(i);
+        if (word) wordEntries.push([id, word]);
+      });
       this.final = {
         prompt: this.drawPrompt(),
         answers: new Map(ids.map((id) => [id, null])),
-        words: new Map(ids.map((id, i) => [id, words[i % words.length] as string])),
+        kind,
+        words: new Map(wordEntries),
+        letter: kind === 'banned' ? (BANNED_LETTERS[Math.floor(Math.random() * BANNED_LETTERS.length)] ?? 'E') : null,
         order: shuffle(ids),
         votesByVoter: new Map(ids.map((id) => [id, []])),
         resolved: false,
@@ -330,7 +388,7 @@ export class Game {
   }
 
   private drawPrompt(): string {
-    if (this.deck.length === 0) this.deck = shuffle(this.promptSource());
+    if (this.deck.length === 0) this.deck = shuffle(this.promptSource(this.settings.packId));
     const raw = this.deck.pop() ?? 'Say something funny';
     const names = this.players.map((p) => p.name);
     return raw.replaceAll('{name}', () => names[Math.floor(Math.random() * names.length)] ?? 'someone');
@@ -529,15 +587,14 @@ export class Game {
     return tally;
   }
 
-  private usedSecretWord(authorId: string): boolean {
-    const word = this.final?.words.get(authorId) ?? '';
-    const answer = this.final?.answers.get(authorId) ?? '';
-    return word.length > 0 && answer.toLowerCase().includes(word.toLowerCase());
+  private followedRule(authorId: string): boolean {
+    const twist = this.twistFor(authorId);
+    return twist !== null && followsTwist(this.final?.answers.get(authorId) ?? '', twist);
   }
 
-  /** Any answer is accepted; leaving out the secret word only makes each vote worth less. */
+  /** Any answer is accepted; breaking the round's rule only makes each vote worth less. */
   private finalPoints(authorId: string, votes: number): number {
-    return votes * (this.usedSecretWord(authorId) ? FINAL_POINTS_PER_VOTE : FINAL_POINTS_PER_VOTE_NO_WORD);
+    return votes * (this.followedRule(authorId) ? FINAL_POINTS_PER_VOTE : FINAL_POINTS_PER_VOTE_NO_WORD);
   }
 
   private resolveFinal(): void {
@@ -624,18 +681,25 @@ export class Game {
   private finalView(): FinalView | null {
     const final = this.final;
     if (!final || !['finalAnswering', 'finalVoting', 'finalResult'].includes(this.phase)) return null;
-    if (this.phase === 'finalAnswering') return { prompt: final.prompt, answers: [] };
+    // A shared word is public; secret words stay off the big screen until results.
+    const twist: FinalTwist = {
+      kind: final.kind,
+      word: final.kind === 'shared' ? ([...final.words.values()][0] ?? null) : null,
+      letter: final.letter,
+    };
+    if (this.phase === 'finalAnswering') return { prompt: final.prompt, twist, answers: [] };
     const tally = this.finalTally();
     return {
       prompt: final.prompt,
+      twist,
       answers: final.order.map((authorId) => {
         const votes = tally.get(authorId) ?? 0;
         return {
           key: this.finalKey(authorId),
           text: final.answers.get(authorId) ?? '',
           authorId: final.resolved ? authorId : null,
-          secretWord: final.resolved ? (final.words.get(authorId) ?? null) : null,
-          usedWord: final.resolved ? this.usedSecretWord(authorId) : null,
+          secretWord: final.resolved && final.kind === 'secret' ? (final.words.get(authorId) ?? null) : null,
+          followedRule: final.resolved ? this.followedRule(authorId) : null,
           votes: final.resolved ? votes : null,
           points: final.resolved ? this.finalPoints(authorId, votes) : null,
         };
@@ -660,6 +724,8 @@ export class Game {
       msLeft: this.deadline === null ? null : Math.max(0, this.deadline - Date.now()),
       matchup: this.matchupView(),
       final: this.finalView(),
+      settings: { ...this.settings },
+      packs: this.packSource(),
       minPlayers: MIN_PLAYERS,
       maxPlayers: MAX_PLAYERS,
     };
@@ -670,13 +736,13 @@ export class Game {
     if (this.phase === 'answering') {
       for (const m of this.matchups) {
         const slot = m.authors.indexOf(playerId);
-        if (slot >= 0 && m.answers[slot] === null) todo.push({ promptId: m.id, text: m.prompt, secretWord: null });
+        if (slot >= 0 && m.answers[slot] === null) todo.push({ promptId: m.id, text: m.prompt, twist: null });
       }
     } else if (this.phase === 'finalAnswering' && this.final?.answers.get(playerId) === null) {
       todo.push({
         promptId: FINAL_PROMPT_ID,
         text: this.final.prompt,
-        secretWord: this.final.words.get(playerId) ?? null,
+        twist: this.twistFor(playerId),
       });
     }
 

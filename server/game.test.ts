@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Game, MAX_PLAYERS, type Timing } from './game';
-import { loadPrompts, loadWords } from './prompts';
+import type { FinalTwist } from '../shared/twist';
+import { TWIST_KINDS, followsTwist } from '../shared/twist';
+import { listPacks, loadPrompts, loadWords } from './prompts';
 import { FINAL_POINTS_PER_VOTE, FINAL_POINTS_PER_VOTE_NO_WORD, pairPlayers, scoreMatchup } from './scoring';
+
+/** An answer that follows whatever rule the final round has (or any answer when there is no rule). */
+function obey(twist: FinalTwist | null, tag: string): string {
+  if (!twist) return `answer from ${tag}`;
+  if (twist.kind === 'three') return 'uno dos tres';
+  // "hmm" avoids every letter the ban can pick.
+  if (twist.kind === 'banned') return 'hmm';
+  return `hmm ${twist.word}`;
+}
 
 describe('scoreMatchup', () => {
   it('splits the pool by vote share', () => {
@@ -66,7 +77,7 @@ describe('Game flow', () => {
   function answerEverything(game: Game, ids: string[]): void {
     for (const id of ids) {
       for (const todo of game.privateState(id).todo) {
-        expect(game.answer(id, todo.promptId, `answer from ${id} ${todo.secretWord ?? ''}`)).toBeNull();
+        expect(game.answer(id, todo.promptId, obey(todo.twist, id))).toBeNull();
       }
     }
   }
@@ -253,6 +264,7 @@ describe('Game flow', () => {
 
   it('lets a Curveball answer skip the secret word, at half points per vote', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    expect(game.configure(null, { finalMode: 'secret' })).toBeNull();
     game.start(ids[0] as string);
     for (const _round of [1, 2]) {
       answerEverything(game, ids);
@@ -262,12 +274,16 @@ describe('Game flow', () => {
     expect(game.phase).toBe('finalAnswering');
     const id = ids[0] as string;
     const todo = game.privateState(id).todo[0];
-    expect(todo?.secretWord).toBeTruthy();
+    expect(todo?.twist?.kind).toBe('secret');
+    expect(todo?.twist?.word).toBeTruthy();
+    // Each player gets a different word, and the big screen is told none of them.
+    expect(new Set(ids.map((pid) => game.privateState(pid).todo[0]?.twist?.word)).size).toBe(ids.length);
+    expect(game.publicState().final?.twist.word).toBeNull();
     expect(game.answer(id, 'final', 'no secret here')).toBeNull();
     // Secret words stay hidden from the room until results.
     answerEverything(game, ids);
     expect(game.phase).toBe('finalVoting');
-    expect(game.publicState().final?.answers.every((a) => a.secretWord === null && a.usedWord === null)).toBe(true);
+    expect(game.publicState().final?.answers.every((a) => a.secretWord === null && a.followedRule === null)).toBe(true);
 
     const before = new Map(game.publicState().players.map((p) => [p.id, p.score]));
     const dodgerKey = game.privateState(id).ownFinalKey as string;
@@ -282,7 +298,7 @@ describe('Game flow', () => {
     expect(after.get(id)! - before.get(id)!).toBe(3 * FINAL_POINTS_PER_VOTE_NO_WORD);
     expect(after.get(second)! - before.get(second)!).toBe(6 * FINAL_POINTS_PER_VOTE);
     const dodger = game.publicState().final?.answers.find((a) => a.authorId === id);
-    expect(dodger?.usedWord).toBe(false);
+    expect(dodger?.followedRule).toBe(false);
   });
 });
 
@@ -515,7 +531,7 @@ describe('Dropped phones, restart and rename', () => {
         } else if (!away.has(id)) {
           const priv = game.privateState(id);
           const todo = priv.todo[0];
-          if (todo) game.answer(id, todo.promptId, random() < 0.5 ? 'a' : `b ${todo.secretWord ?? ''}`);
+          if (todo) game.answer(id, todo.promptId, random() < 0.5 ? 'a' : obey(todo.twist, 'b'));
           else if (priv.canVote) game.vote(id, random() < 0.5 ? 0 : 1);
           else if (priv.votesLeft > 0) {
             const options = game.publicState().final?.answers.filter((a) => a.key !== priv.ownFinalKey && a.text) ?? [];
@@ -541,13 +557,123 @@ describe('Dropped phones, restart and rename', () => {
   });
 });
 
-describe('content files', () => {
-  const prompts = loadPrompts();
-  const words = loadWords();
+describe('Final round variants and settings', () => {
+  const timing: Timing = {
+    answerMs: 1000,
+    voteMs: 1000,
+    resultMs: 100,
+    scoresMs: 100,
+    finalAnswerMs: 1000,
+    finalVoteMs: 1000,
+    finalResultMs: 100,
+    graceMs: 300,
+  };
+  const packs = [
+    { id: 'general', name: 'General', description: '', mature: false, count: 30 },
+    { id: 'food', name: 'Food', description: '', mature: false, count: 30 },
+  ];
+  const promptsFor = (packId: string): string[] => Array.from({ length: 30 }, (_, i) => `${packId} prompt ${i}`);
 
-  it('has enough prompts for several full-room games without repeats', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(): { game: Game; ids: string[] } {
+    const game = new Game('TEST', () => undefined, timing, promptsFor, () => ['kazoo', 'llama', 'gravy', 'tuba'], () => packs);
+    const ids = ['Ann', 'Bo', 'Cy'].map((name) => {
+      const result = game.join(name, null);
+      if (!result.ok) throw new Error(result.error);
+      return result.playerId;
+    });
+    return { game, ids };
+  }
+
+  function toFinal(game: Game, ids: string[]): void {
+    game.start(ids[0] as string);
+    while (game.phase !== 'finalAnswering') game.skip(null);
+  }
+
+  it.each(TWIST_KINDS)('runs the "%s" final round and halves points for breaking its rule', (kind) => {
+    const { game, ids } = setup();
+    expect(game.configure(null, { finalMode: kind })).toBeNull();
+    toFinal(game, ids);
+    const [ann, bo, cy] = ids as [string, string, string];
+
+    const twist = game.privateState(ann).todo[0]?.twist;
+    expect(twist?.kind).toBe(kind);
+    if (!twist) throw new Error('no twist');
+
+    // Ann breaks the rule (and "seventeen angry astronauts everywhere" breaks all four); Bo and Cy follow it.
+    const rebel = 'seventeen angry astronauts everywhere';
+    expect(followsTwist(rebel, twist)).toBe(false);
+    expect(game.answer(ann, 'final', rebel)).toBeNull();
+    for (const id of [bo, cy]) {
+      const mine = game.privateState(id).todo[0]?.twist ?? null;
+      const text = obey(mine, id);
+      expect(mine && followsTwist(text, mine)).toBe(true);
+      expect(game.answer(id, 'final', text)).toBeNull();
+    }
+    expect(game.phase).toBe('finalVoting');
+
+    const before = new Map(game.publicState().players.map((p) => [p.id, p.score]));
+    const keyOf = (id: string): string => game.privateState(id).ownFinalKey as string;
+    for (let i = 0; i < 3; i++) game.finalVote(bo, keyOf(ann));
+    for (let i = 0; i < 3; i++) game.finalVote(ann, keyOf(bo));
+    for (let i = 0; i < 3; i++) game.finalVote(cy, keyOf(bo));
+    expect(game.phase).toBe('finalResult');
+
+    const gained = (id: string): number => (game.publicState().players.find((p) => p.id === id)?.score ?? 0) - (before.get(id) ?? 0);
+    expect(gained(ann)).toBe(3 * FINAL_POINTS_PER_VOTE_NO_WORD);
+    expect(gained(bo)).toBe(6 * FINAL_POINTS_PER_VOTE);
+    const view = game.publicState().final;
+    expect(view?.answers.find((a) => a.authorId === ann)?.followedRule).toBe(false);
+    expect(view?.answers.find((a) => a.authorId === bo)?.followedRule).toBe(true);
+  });
+
+  it('gives everyone the same word in Same Word, and shows it to the room', () => {
+    const { game, ids } = setup();
+    game.configure(null, { finalMode: 'shared' });
+    toFinal(game, ids);
+    const words = ids.map((id) => game.privateState(id).todo[0]?.twist?.word);
+    expect(new Set(words).size).toBe(1);
+    expect(game.publicState().final?.twist.word).toBe(words[0]);
+  });
+
+  it('does not repeat the same random final round twice in a row', () => {
+    const { game, ids } = setup();
+    let last: string | undefined;
+    for (let round = 0; round < 12; round++) {
+      toFinal(game, ids);
+      const kind = game.publicState().final?.twist.kind;
+      expect(kind).not.toBe(last);
+      last = kind;
+      game.restart(null);
+    }
+  });
+
+  it('switches prompt packs in the lobby only, and deals from the chosen pack', () => {
+    const { game, ids } = setup();
+    expect(game.publicState().settings).toEqual({ packId: 'general', finalMode: 'random' });
+    expect(game.configure(ids[1] as string, { packId: 'food' })).toMatch(/VIP/);
+    expect(game.configure(ids[0] as string, { packId: 'nope' })).toMatch(/does not exist/);
+    expect(game.configure(ids[0] as string, { packId: 'food' })).toBeNull();
+    expect(game.publicState().packs.map((p) => p.id)).toEqual(['general', 'food']);
+    game.start(ids[0] as string);
+    expect(game.configure(null, { packId: 'general' })).toMatch(/lobby/);
+    for (const id of ids) for (const todo of game.privateState(id).todo) expect(todo.text).toMatch(/^food prompt/);
+  });
+});
+
+describe.each(listPacks().map((pack) => [pack.id, pack] as const))('prompt pack "%s"', (id, pack) => {
+  const prompts = loadPrompts(id);
+
+  it('has enough prompts for two full-room games without repeats', () => {
     // One full-room game uses a prompt per player in rounds 1 and 2, plus the final.
-    expect(prompts.length).toBeGreaterThanOrEqual((MAX_PLAYERS * 2 + 1) * 3);
+    expect(prompts.length).toBeGreaterThanOrEqual((MAX_PLAYERS * 2 + 1) * 2);
+    expect(pack.count).toBe(prompts.length);
   });
 
   it('has no duplicate or malformed prompts', () => {
@@ -560,6 +686,19 @@ describe('content files', () => {
       expect(prompt.replaceAll('{name}', '')).not.toMatch(/[{}]/);
       expect(prompt).not.toMatch(/[.!?]$/);
     }
+  });
+});
+
+describe('content files', () => {
+  const words = loadWords();
+
+  it('offers General first, with mature packs flagged and listed last', () => {
+    const packs = listPacks();
+    expect(packs[0]?.id).toBe('general');
+    expect(packs.length).toBeGreaterThanOrEqual(5);
+    const firstMature = packs.findIndex((p) => p.mature);
+    expect(firstMature).toBeGreaterThan(0);
+    expect(packs.slice(firstMature).every((p) => p.mature)).toBe(true);
   });
 
   it('has a unique secret word for every player in a full room', () => {

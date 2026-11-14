@@ -27,6 +27,11 @@ export function unlockAudio(): void {
   if (ctx.state === 'suspended') void ctx.resume();
 }
 
+/** Shared with the music player, so everything runs on one audio clock. */
+export function getAudioContext(): AudioContext | null {
+  return ctx;
+}
+
 export function audioReady(): boolean {
   return ctx?.state === 'running';
 }
@@ -52,6 +57,18 @@ function play(notes: Note[]): void {
 
 export const sfx = {
   join: (): void => play([{ freq: E5, at: 0, dur: 0.12 }, { freq: C6, at: 0.09, dur: 0.2 }]),
+  // A tumbling run down the scale and a bounce back up: "everybody out, back to the lobby".
+  lobby: (): void =>
+    play([
+      { freq: G6, at: 0, dur: 0.1 },
+      { freq: E6, at: 0.08, dur: 0.1 },
+      { freq: C6, at: 0.16, dur: 0.1 },
+      { freq: G5, at: 0.24, dur: 0.1 },
+      { freq: E5, at: 0.32, dur: 0.1 },
+      { freq: C5, at: 0.4, dur: 0.18 },
+      { freq: G5, at: 0.62, dur: 0.12 },
+      { freq: C6, at: 0.74, dur: 0.4 },
+    ]),
   done: (): void => play([{ freq: G5, at: 0, dur: 0.1, type: 'sine' }]),
   tick: (): void => play([{ freq: 880, at: 0, dur: 0.06, type: 'square', gain: 0.07 }]),
   phase: (): void =>
@@ -114,6 +131,7 @@ export function useHostSounds(state: PublicState | null, seconds: number | null,
 
     switch (state.phase) {
       case 'lobby':
+        sfx.lobby();
         break;
       case 'matchupResult':
         if (state.matchup?.sweepIndex != null) sfx.sweep();

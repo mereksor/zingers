@@ -1,23 +1,66 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PackInfo } from '../shared/types.js';
 
 const CONTENT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../prompts');
+const PACK_DIR = path.join(CONTENT_DIR, 'packs');
+export const DEFAULT_PACK = 'general';
 
-/** Read fresh on every use so edits to the JSON apply without a server restart. */
-function loadList(file: string): string[] {
-  const parsed: unknown = JSON.parse(readFileSync(path.join(CONTENT_DIR, file), 'utf8'));
-  if (!Array.isArray(parsed)) throw new Error(`${file} must be an array of strings`);
-  const items = parsed.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
-  if (items.length === 0) throw new Error(`${file} has no usable entries`);
-  return items;
+interface Pack extends PackInfo {
+  prompts: string[];
 }
 
-export function loadPrompts(): string[] {
-  return loadList('prompts.json');
+function cleanList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
 }
 
-/** Secret words for the Curveball final round. */
+/**
+ * A pack is one JSON file in prompts/packs: { name, description, mature, prompts }.
+ * Files are read fresh every time, so adding or editing a pack needs no restart.
+ */
+function readPack(id: string): Pack | null {
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(PACK_DIR, `${id}.json`), 'utf8')) as Record<string, unknown>;
+    const prompts = cleanList(parsed.prompts);
+    if (prompts.length === 0) return null;
+    return {
+      id,
+      name: typeof parsed.name === 'string' ? parsed.name : id,
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      mature: parsed.mature === true,
+      count: prompts.length,
+      prompts,
+    };
+  } catch (error) {
+    // One broken file should not take the other packs down with it.
+    console.error(`Could not read prompt pack "${id}":`, error);
+    return null;
+  }
+}
+
+export function listPacks(): PackInfo[] {
+  const ids = readdirSync(PACK_DIR)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => file.slice(0, -'.json'.length));
+  return ids
+    .map(readPack)
+    .filter((pack): pack is Pack => pack !== null)
+    .map(({ prompts: _prompts, ...info }) => info)
+    // Default first, mature packs last, the rest by name.
+    .sort((a, b) => Number(b.id === DEFAULT_PACK) - Number(a.id === DEFAULT_PACK) || Number(a.mature) - Number(b.mature) || a.name.localeCompare(b.name));
+}
+
+export function loadPrompts(packId: string = DEFAULT_PACK): string[] {
+  const pack = (/^[a-z0-9-]+$/.test(packId) ? readPack(packId) : null) ?? readPack(DEFAULT_PACK);
+  if (!pack) throw new Error('No usable prompt pack found in prompts/packs');
+  return pack.prompts;
+}
+
+/** Words for the final-round twists that ask for a word. */
 export function loadWords(): string[] {
-  return loadList('words.json');
+  const words = cleanList(JSON.parse(readFileSync(path.join(CONTENT_DIR, 'words.json'), 'utf8')));
+  if (words.length === 0) throw new Error('words.json has no usable entries');
+  return words;
 }
