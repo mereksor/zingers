@@ -97,7 +97,14 @@ function lanAddress(): string {
   return candidates[0]?.address ?? 'localhost';
 }
 
-const joinUrl = `http://${lanAddress()}:${PORT}`;
+/**
+ * Worked out fresh each time, never once at startup: routers hand a laptop a new
+ * address after a sleep or a network switch, and a QR code holding the old one
+ * sends every phone to a dead page.
+ */
+function joinUrl(): string {
+  return `http://${lanAddress()}:${PORT}`;
+}
 
 function newCode(): string {
   for (;;) {
@@ -110,7 +117,7 @@ function newCode(): string {
 function broadcast(code: string): void {
   const room = rooms.get(code);
   if (!room) return;
-  io.to(code).emit('state', { ...room.game.publicState(), joinUrl });
+  io.to(code).emit('state', { ...room.game.publicState(), joinUrl: joinUrl() });
   for (const socketId of io.sockets.adapter.rooms.get(code) ?? []) {
     const socket = io.sockets.sockets.get(socketId);
     const playerId = socket?.data.playerId;
@@ -285,6 +292,16 @@ io.on('connection', (socket) => {
   });
 });
 
+// If the address changes while a lobby is on screen, push the new one out so the QR code redraws.
+let lastJoinUrl = joinUrl();
+setInterval(() => {
+  const current = joinUrl();
+  if (current === lastJoinUrl) return;
+  lastJoinUrl = current;
+  console.log(`  Network address changed. Phones now join at: ${current}`);
+  for (const code of rooms.keys()) broadcast(code);
+}, 5_000).unref();
+
 // Sweep rooms that everyone has left so timers and memory do not pile up.
 setInterval(() => {
   const now = Date.now();
@@ -321,7 +338,7 @@ if (process.platform === 'darwin') {
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Zingers is running.`);
   console.log(`  Big screen (this computer): http://localhost:${PORT}/host`);
-  console.log(`  Phones (same Wi-Fi):        ${joinUrl}`);
+  console.log(`  Phones (same Wi-Fi):        ${joinUrl()}`);
   if (process.env.ZINGERS_NO_VOICE) console.log('  Narrator voice: browser voice (ZINGERS_NO_VOICE is set).');
   else warmUpTts();
 });
