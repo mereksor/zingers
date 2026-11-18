@@ -170,7 +170,7 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
     <div className="stage stage-lobby">
       <h1 className="logo">Zingers</h1>
       <p className="lead">
-        Scan to join, or go to <strong>{state.joinUrl.replace('http://', '')}</strong>
+        Scan to join, or go to <strong>{state.joinUrl.replace(/^https?:\/\//, '')}</strong>
       </p>
       <div className="join-row">
         <JoinQr url={`${state.joinUrl}/?code=${state.code}`} />
@@ -442,6 +442,7 @@ export function Host(): ReactElement {
   const seconds = useSecondsLeft(state);
   const [soundOn, setSoundOn] = useState(() => loadPref(SOUND_PREF_KEY));
   const [voiceOn, setVoiceOn] = useState(() => loadPref(VOICE_PREF_KEY));
+  const [refused, setRefused] = useState(false);
   const [musicOn, setMusicOn] = useState(() => loadPref(MUSIC_PREF_KEY));
   const [unlocked, setUnlocked] = useState(audioReady);
 
@@ -452,10 +453,19 @@ export function Host(): ReactElement {
   useWakeLock();
 
   useEffect(() => {
+    // Free hosting puts a quiet server to sleep, and the game's own traffic may not count
+    // as activity. A small request every few minutes keeps a room in use from being dropped.
+    const ping = setInterval(() => void fetch('/api/health').catch(() => undefined), 4 * 60_000);
+    return () => clearInterval(ping);
+  }, []);
+
+  useEffect(() => {
     // Runs on every (re)connect so a server restart or wifi blip re-attaches the screen.
     const claimRoom = (): void => {
       socket.emit('host:create', sessionStorage.getItem(HOST_CODE_KEY), (code) => {
-        sessionStorage.setItem(HOST_CODE_KEY, code);
+        // An empty code means the server would not open a room (full, or too many from this address).
+        setRefused(code === '');
+        if (code) sessionStorage.setItem(HOST_CODE_KEY, code);
       });
     };
     socket.on('connect', claimRoom);
@@ -540,7 +550,7 @@ export function Host(): ReactElement {
           </button>
         </span>
       </header>
-      {state ? <Screen key={sceneKey(state)} state={state} /> : <p className="hint">Setting up the room...</p>}
+      {state ? <Screen key={sceneKey(state)} state={state} /> : <p className="hint">{refused ? 'The server is busy right now. Try again in a few minutes.' : 'Setting up the room...'}</p>}
       {connected ? null : <div className="offline">Reconnecting...</div>}
     </main>
   );

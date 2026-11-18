@@ -84,6 +84,9 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
       <button className="button" disabled={code.length !== 4 || !name.trim()}>
         Join
       </button>
+      <p className="host-link">
+        Running the game? Open the <a href="/host">big screen</a> on a TV or laptop.
+      </p>
     </form>
   );
 }

@@ -972,3 +972,15 @@ form.panel {
   color: var(--ink-soft);
   margin-bottom: 0.3rem;
 }
+
+.host-link {
+  margin-top: 0.5rem;
+  text-align: center;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+
+.host-link a {
+  color: var(--cool);
+  font-weight: 800;
+}

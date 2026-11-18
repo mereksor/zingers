@@ -72,6 +72,21 @@ hidden until results. Players reconnect by an id stored in the phone's localStor
 Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> round 2 ...
 -> finalAnswering -> finalVoting -> finalResult -> gameOver`.
 
+## Hosting it online
+
+The same code runs on a laptop or on the public internet. It switches to hosted mode when
+`PUBLIC_URL` is set (Render and Fly.io set their own equivalent automatically):
+
+- The QR code and join address use the public URL instead of the laptop's network address.
+- The neural narrator is not loaded; the big screen uses the browser's voice.
+- Limits apply: 200 rooms, 8 new rooms per address per 10 minutes, 40 messages per
+  connection per 5 seconds. The room list used by the bot script is switched off.
+- Many games can run at once, each in its own room. Rooms live in memory, so a restart or
+  an idle sleep ends games in progress, and the service must stay at one instance.
+
+`render.yaml` deploys it to Render's free tier. Free instances sleep when idle; the big
+screen pings `/api/health` every few minutes so a game in progress keeps it awake.
+
 ## Testing
 
 - `npm test` runs the game-logic tests (scoring, pairing, a full 10-player game, content files).

@@ -21,7 +21,23 @@ interface Room {
 }
 
 const PORT = Number(process.env.PORT ?? 3005);
-const ROOM_TTL_MS = 30 * 60_000;
+
+// Hosted mode: running on the public internet (Render, Fly.io, or anywhere PUBLIC_URL is set)
+// rather than on someone's laptop. Strangers can reach it, so it gets limits a living-room
+// copy does not need, and it skips the neural voice, which is too heavy for a small instance.
+const PUBLIC_URL = (
+  process.env.PUBLIC_URL ??
+  process.env.RENDER_EXTERNAL_URL ??
+  (process.env.FLY_APP_NAME ? `https://${process.env.FLY_APP_NAME}.fly.dev` : '')
+).replace(/\/+$/, '');
+const HOSTED = PUBLIC_URL !== '' || Boolean(process.env.ZINGERS_HOSTED);
+
+const ROOM_TTL_MS = (HOSTED ? 10 : 30) * 60_000;
+const MAX_ROOMS = HOSTED ? 200 : 1000;
+/** New rooms one address may open per window, so one visitor cannot fill the server. */
+const ROOM_BURST = { limit: 8, windowMs: 10 * 60_000 };
+/** Messages one connection may send per window. A real player sends a handful per minute. */
+const MESSAGE_BURST = { limit: 40, windowMs: 5_000 };
 // ZINGERS_FAST=1 shortens the "watch the screen" pauses so a test game with bots takes about a minute.
 const TIMING: Timing = process.env.ZINGERS_FAST
   ? { ...DEFAULT_TIMING, resultMs: 2_500, scoresMs: 4_000, finalResultMs: 8_000 }
@@ -31,8 +47,16 @@ const CODE_LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 
 const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 const app = express();
-// Lets the bot script find the open room by itself. Fine to expose: this only ever runs on a home network.
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, rooms: rooms.size });
+});
+// Lets the bot script find the open room by itself. Home network only: on a public server
+// this would hand every visitor the codes of other people's games.
 app.get('/api/rooms', (_req, res) => {
+  if (HOSTED) {
+    res.status(404).end();
+    return;
+  }
   res.json(
     [...rooms.values()]
       // Skip abandoned rooms that no screen or phone is connected to any more.
@@ -74,7 +98,32 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string,
   // Notice a dead phone within about 20s instead of the default 45s.
   pingInterval: 10_000,
   pingTimeout: 10_000,
+  // The largest real message is an 80-character answer.
+  maxHttpBufferSize: 20_000,
 });
+
+/** A sliding-window counter: true while `key` is still under its limit. */
+function makeLimiter(rule: { limit: number; windowMs: number }): (key: string) => boolean {
+  const hits = new Map<string, number[]>();
+  setInterval(() => {
+    const cutoff = Date.now() - rule.windowMs;
+    for (const [key, times] of hits) if ((times[times.length - 1] ?? 0) < cutoff) hits.delete(key);
+  }, rule.windowMs).unref();
+  return (key) => {
+    const cutoff = Date.now() - rule.windowMs;
+    const recent = (hits.get(key) ?? []).filter((time) => time > cutoff);
+    if (recent.length >= rule.limit) {
+      hits.set(key, recent);
+      return false;
+    }
+    recent.push(Date.now());
+    hits.set(key, recent);
+    return true;
+  };
+}
+
+const mayOpenRoom = makeLimiter(ROOM_BURST);
+const maySend = makeLimiter(MESSAGE_BURST);
 const rooms = new Map<string, Room>();
 
 /**
@@ -103,7 +152,7 @@ function lanAddress(): string {
  * sends every phone to a dead page.
  */
 function joinUrl(): string {
-  return `http://${lanAddress()}:${PORT}`;
+  return PUBLIC_URL || `http://${lanAddress()}:${PORT}`;
 }
 
 function newCode(): string {
@@ -155,6 +204,20 @@ io.on('connection', (socket) => {
   socket.data.playerId = null;
   socket.data.isHost = false;
 
+  // Behind a hosting provider's proxy the visitor's address arrives in this header.
+  const forwarded = socket.handshake.headers['x-forwarded-for'];
+  const address = (typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : undefined) || socket.handshake.address;
+
+  // Drop messages from a connection that is flooding, and tell it why if it asked for a reply.
+  socket.use((packet, next) => {
+    if (maySend(socket.id)) {
+      next();
+      return;
+    }
+    const ack = packet[packet.length - 1];
+    if (typeof ack === 'function') (ack as (problem: string) => void)('Slow down a moment.');
+  });
+
   /** Resolves the room and player for a player action, or reports why it cannot. */
   const withPlayer = (ack: unknown, run: (game: Game, playerId: string) => string | null): void => {
     guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
@@ -171,7 +234,15 @@ io.on('connection', (socket) => {
       // If the server restarted, the room is gone but the big screen still shows its code.
       // Recreating it under the same code keeps what people see (and the QR) valid.
       const reusable = typeof savedCode === 'string' && /^[A-Z]{4}$/.test(savedCode) ? savedCode : undefined;
-      const room = (reusable ? rooms.get(reusable) : undefined) ?? createRoom(reusable);
+      let room = reusable ? rooms.get(reusable) : undefined;
+      if (!room) {
+        // An empty code tells the big screen the server could not give it a room.
+        if (rooms.size >= MAX_ROOMS || (HOSTED && !mayOpenRoom(address))) {
+          reply('');
+          return;
+        }
+        room = createRoom(reusable);
+      }
       socket.data.code = room.game.code;
       socket.data.isHost = true;
       void socket.join(room.game.code);
@@ -329,7 +400,7 @@ process.on('uncaughtException', (error) => console.error('Unexpected error (serv
 process.on('unhandledRejection', (error) => console.error('Unexpected rejection (server kept running):', error));
 
 // If the Mac goes to sleep, every phone drops. caffeinate holds it awake for as long as this server runs.
-if (process.platform === 'darwin') {
+if (process.platform === 'darwin' && !HOSTED) {
   spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore', detached: true })
     .on('error', () => undefined)
     .unref();
@@ -337,8 +408,14 @@ if (process.platform === 'darwin') {
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Zingers is running.`);
-  console.log(`  Big screen (this computer): http://localhost:${PORT}/host`);
-  console.log(`  Phones (same Wi-Fi):        ${joinUrl()}`);
-  if (process.env.ZINGERS_NO_VOICE) console.log('  Narrator voice: browser voice (ZINGERS_NO_VOICE is set).');
+  if (HOSTED) {
+    console.log(`  Big screen: ${joinUrl()}/host`);
+    console.log(`  Players:    ${joinUrl()}`);
+  } else {
+    console.log(`  Big screen (this computer): http://localhost:${PORT}/host`);
+    console.log(`  Phones (same Wi-Fi):        ${joinUrl()}`);
+  }
+  if (HOSTED) console.log('  Hosted mode: public limits on, narrator uses the browser voice.');
+  else if (process.env.ZINGERS_NO_VOICE) console.log('  Narrator voice: browser voice (ZINGERS_NO_VOICE is set).');
   else warmUpTts();
 });

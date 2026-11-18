@@ -1,0 +1,16 @@
+# Deploys Zingers to Render as one web service. Rooms live in memory, so keep it at a
+# single instance: a second one would split players in the same room across machines.
+services:
+  - type: web
+    name: zingers
+    runtime: node
+    plan: free
+    # Dev dependencies are needed to build the client. Do not add --omit=optional to skip
+    # the narrator voice package: the build tools ship their own binaries as optional
+    # packages and break without them. The voice is installed but never loaded when hosted.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run serve
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24

@@ -36,7 +36,14 @@ interface RoomInfo {
 async function findRoom(): Promise<string> {
   let rooms: RoomInfo[];
   try {
-    rooms = (await (await fetch(`${url}/api/rooms`)).json()) as RoomInfo[];
+    const response = await fetch(`${url}/api/rooms`);
+    // A hosted server does not list its rooms, so there the code has to be given.
+    if (response.status === 404) {
+      if (requestedCode) return requestedCode;
+      console.error('This server does not list its rooms. Pass the room code: npm run bots -- CODE 3');
+      process.exit(1);
+    }
+    rooms = (await response.json()) as RoomInfo[];
   } catch {
     console.error(`No game server at ${url}. Start it first with: npm start`);
     process.exit(1);
