@@ -114,10 +114,21 @@ export interface PrivateState {
 export interface JoinRequest {
   code: string;
   name: string;
-  playerId: string | null;
+  /** Proves a returning player is who they say. Null for a first join. */
+  token: string | null;
 }
 
-export type JoinResult = { ok: true; playerId: string } | { ok: false; error: string };
+/** What a big screen needs to get its room back: the code, and a key only it was given. */
+export interface HostClaim {
+  code: string;
+  key: string;
+}
+
+/**
+ * `playerId` is public: everyone in the room sees it. `token` is private to this
+ * player and is what lets them back in, so knowing someone's id is not enough to be them.
+ */
+export type JoinResult = { ok: true; playerId: string; token: string } | { ok: false; error: string };
 
 export interface AnswerRequest {
   promptId: string;
@@ -135,7 +146,8 @@ export interface ServerToClientEvents {
 }
 
 export interface ClientToServerEvents {
-  'host:create': (savedCode: string | null, ack: (code: string) => void) => void;
+  /** Replies with the room's claim, or null when the server will not open a room right now. */
+  'host:create': (saved: HostClaim | null, ack: (claim: HostClaim | null) => void) => void;
   'player:join': (req: JoinRequest, ack: (res: JoinResult) => void) => void;
   'player:start': (ack: Ack) => void;
   'player:answer': (req: AnswerRequest, ack: Ack) => void;

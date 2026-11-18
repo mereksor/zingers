@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
-import type { FinalView, PlayerView, PublicState } from '../../shared/types';
+import type { FinalView, HostClaim, PlayerView, PublicState } from '../../shared/types';
 import { TWIST_INFO } from '../../shared/twist';
 import { useMusic } from './music';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
@@ -8,7 +8,7 @@ import { narrationSupported, useNarration } from './narrator';
 import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
 import { useWakeLock } from './wake';
 
-const HOST_CODE_KEY = 'zingers-host-code';
+const HOST_CLAIM_KEY = 'zingers-host';
 const SOUND_PREF_KEY = 'zingers-sound';
 const VOICE_PREF_KEY = 'zingers-voice';
 const MUSIC_PREF_KEY = 'zingers-music';
@@ -394,6 +394,16 @@ function sceneKey(state: PublicState): string {
   return `${state.phase}-${state.round}`;
 }
 
+/** The room this tab hosts and the private key that proves it, kept for refreshes and reconnects. */
+function loadClaim(): HostClaim | null {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(HOST_CLAIM_KEY) ?? 'null') as Partial<HostClaim> | null;
+    return parsed && typeof parsed.code === 'string' && typeof parsed.key === 'string' ? { code: parsed.code, key: parsed.key } : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadPref(key: string): boolean {
   try {
     return localStorage.getItem(key) !== 'off';
@@ -462,10 +472,10 @@ export function Host(): ReactElement {
   useEffect(() => {
     // Runs on every (re)connect so a server restart or wifi blip re-attaches the screen.
     const claimRoom = (): void => {
-      socket.emit('host:create', sessionStorage.getItem(HOST_CODE_KEY), (code) => {
-        // An empty code means the server would not open a room (full, or too many from this address).
-        setRefused(code === '');
-        if (code) sessionStorage.setItem(HOST_CODE_KEY, code);
+      socket.emit('host:create', loadClaim(), (claim) => {
+        // Null means the server would not open a room (full, or too many from this address).
+        setRefused(claim === null);
+        if (claim) sessionStorage.setItem(HOST_CLAIM_KEY, JSON.stringify(claim));
       });
     };
     socket.on('connect', claimRoom);

@@ -81,6 +81,12 @@ The same code runs on a laptop or on the public internet. It switches to hosted 
 - The neural narrator is not loaded; the big screen uses the browser's voice.
 - Limits apply: 200 rooms, 8 new rooms per address per 10 minutes, 40 messages per
   connection per 5 seconds. The room list used by the bot script is switched off.
+- Host powers need a private key issued when the room is opened, so knowing a room code is
+  not enough to control someone else's game. Players rejoin with a private token; the ids
+  everyone can see are not accepted as proof of identity.
+- An address that tries 12 wrong room codes in 5 minutes is blocked from guessing more.
+- Visitor addresses for these limits come only from headers the hosting provider writes
+  (Cloudflare on Render, Fly's own proxy). On another host, set `CLIENT_IP_HEADER`.
 - Many games can run at once, each in its own room. Rooms live in memory, so a restart or
   an idle sleep ends games in progress, and the service must stay at one instance.
 

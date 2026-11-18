@@ -57,7 +57,10 @@ export const DEFAULT_TIMING: Timing = {
 };
 
 interface Player {
+  /** Public: shown to everyone in the room. */
   id: string;
+  /** Private: only this player's phone holds it, and it is what lets them rejoin. */
+  token: string;
   name: string;
   score: number;
   connected: boolean;
@@ -154,18 +157,18 @@ export class Game {
 
   // ---- Players -------------------------------------------------------------
 
-  join(rawName: string, existingId: string | null): JoinResult {
+  join(rawName: string, token: string | null): JoinResult {
     const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
 
     const returning =
-      this.players.find((p) => p.id === existingId) ??
+      (token ? this.players.find((p) => p.token === token) : undefined) ??
       // Lets someone back in after clearing their browser or switching phones.
       this.players.find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase());
     if (returning) {
       returning.connected = true;
       returning.awaySince = null;
       this.onChange();
-      return { ok: true, playerId: returning.id };
+      return { ok: true, playerId: returning.id, token: returning.token };
     }
 
     if (!name) return { ok: false, error: 'Enter a name.' };
@@ -174,7 +177,7 @@ export class Game {
       return { ok: false, error: 'Someone already has that name.' };
     }
 
-    const player: Player = { id: randomUUID(), name, score: 0, connected: true, awaySince: null };
+    const player: Player = { id: randomUUID(), token: randomUUID(), name, score: 0, connected: true, awaySince: null };
     this.players.push(player);
     // Someone arriving mid-game can vote right away and gets prompts from the next round.
     // In the final round that means a ballot but no answer of their own.
@@ -182,7 +185,7 @@ export class Game {
       this.final.votesByVoter.set(player.id, []);
     }
     this.onChange();
-    return { ok: true, playerId: player.id };
+    return { ok: true, playerId: player.id, token: player.token };
   }
 
   disconnect(playerId: string): void {

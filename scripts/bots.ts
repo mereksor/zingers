@@ -86,7 +86,7 @@ for (let i = 0; i < count; i++) {
   let state: PublicState | null = null;
 
   socket.on('connect', () => {
-    socket.emit('player:join', { code, name, playerId: null }, (res) => {
+    socket.emit('player:join', { code, name, token: null }, (res) => {
       console.log(res.ok ? `${name} joined` : `${name} failed: ${res.error}`);
       // Without this a failed bot would keep reconnecting and repeating the same error.
       if (!res.ok) socket.disconnect();

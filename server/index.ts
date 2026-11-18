@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import type { ClientToServerEvents, JoinResult, ServerToClientEvents } from '../shared/types.js';
+import type { ClientToServerEvents, HostClaim, JoinResult, ServerToClientEvents } from '../shared/types.js';
 import { DEFAULT_TIMING, Game, type Timing } from './game.js';
 import { DEFAULT_VOICE, VOICES, synthesize, ttsReady, warmUpTts, type VoiceId } from './tts.js';
 
@@ -17,6 +18,8 @@ interface SocketData {
 
 interface Room {
   game: Game;
+  /** Given only to the big screen that opened the room. Without it nobody can claim host powers. */
+  hostKey: string;
   emptySince: number | null;
 }
 
@@ -36,6 +39,10 @@ const ROOM_TTL_MS = (HOSTED ? 10 : 30) * 60_000;
 const MAX_ROOMS = HOSTED ? 200 : 1000;
 /** New rooms one address may open per window, so one visitor cannot fill the server. */
 const ROOM_BURST = { limit: 8, windowMs: 10 * 60_000 };
+/** New rooms across all visitors, as a backstop if per-address counting is ever fooled. */
+const ROOM_BURST_GLOBAL = { limit: 40, windowMs: 60_000 };
+/** Wrong room codes one address may try, so codes cannot be found by guessing. */
+const WRONG_CODE_BURST = { limit: 12, windowMs: 5 * 60_000 };
 /** Messages one connection may send per window. A real player sends a handful per minute. */
 const MESSAGE_BURST = { limit: 40, windowMs: 5_000 };
 // ZINGERS_FAST=1 shortens the "watch the screen" pauses so a test game with bots takes about a minute.
@@ -123,6 +130,8 @@ function makeLimiter(rule: { limit: number; windowMs: number }): (key: string) =
 }
 
 const mayOpenRoom = makeLimiter(ROOM_BURST);
+const mayOpenRoomGlobally = makeLimiter(ROOM_BURST_GLOBAL);
+const wrongCodes = makeLimiter(WRONG_CODE_BURST);
 const maySend = makeLimiter(MESSAGE_BURST);
 const rooms = new Map<string, Room>();
 
@@ -174,11 +183,45 @@ function broadcast(code: string): void {
   }
 }
 
-function createRoom(requestedCode?: string): Room {
-  const code = requestedCode ?? newCode();
-  const room: Room = { game: new Game(code, () => broadcast(code), TIMING), emptySince: null };
+function createRoom(claim?: HostClaim): Room {
+  const code = claim?.code ?? newCode();
+  const room: Room = {
+    game: new Game(code, () => broadcast(code), TIMING),
+    hostKey: claim?.key ?? randomUUID(),
+    emptySince: null,
+  };
   rooms.set(code, room);
   return room;
+}
+
+/**
+ * The visitor's real address, for rate limits. At home that is simply the socket's
+ * address. Behind a hosting provider it has to come from a header, and only from one
+ * the provider itself writes: anything the visitor can set would let them pose as a
+ * new person on every request.
+ */
+function visitorAddress(headers: Record<string, string | string[] | undefined>, direct: string): string {
+  if (!HOSTED) return direct;
+  const header = (name: string): string | undefined => {
+    const value = headers[name];
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  };
+  // Set CLIENT_IP_HEADER to name the trusted header on other hosts.
+  const named = process.env.CLIENT_IP_HEADER?.toLowerCase();
+  if (named) return header(named) ?? direct;
+  // Render sits behind Cloudflare, and Fly behind its own proxy; both overwrite these.
+  if (process.env.RENDER) return header('cf-connecting-ip') ?? lastForwarded(header('x-forwarded-for')) ?? direct;
+  if (process.env.FLY_APP_NAME) return header('fly-client-ip') ?? direct;
+  // Unknown host: with no proxy in front, every forwarding header is the visitor's own
+  // words, so none is trusted. Behind a proxy this lumps visitors together (the limits
+  // get stricter, never looser) until CLIENT_IP_HEADER says which header to believe.
+  return direct;
+}
+
+/** The entry the nearest proxy appended. Earlier entries are whatever the visitor sent. */
+function lastForwarded(value: string | undefined): string | undefined {
+  const parts = value?.split(',').map((part) => part.trim()).filter(Boolean) ?? [];
+  return parts[parts.length - 1];
 }
 
 type Reply<T> = (value: T) => void;
@@ -204,9 +247,7 @@ io.on('connection', (socket) => {
   socket.data.playerId = null;
   socket.data.isHost = false;
 
-  // Behind a hosting provider's proxy the visitor's address arrives in this header.
-  const forwarded = socket.handshake.headers['x-forwarded-for'];
-  const address = (typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : undefined) || socket.handshake.address;
+  const address = visitorAddress(socket.handshake.headers, socket.handshake.address);
 
   // Drop messages from a connection that is flooding, and tell it why if it asked for a reply.
   socket.use((packet, next) => {
@@ -228,25 +269,31 @@ io.on('connection', (socket) => {
     });
   };
 
-  socket.on('host:create', (savedCode, ack) => {
-    guarded<string>(ack, '', (reply) => {
-      // A refreshed host tab picks its room back up instead of orphaning the players.
-      // If the server restarted, the room is gone but the big screen still shows its code.
-      // Recreating it under the same code keeps what people see (and the QR) valid.
-      const reusable = typeof savedCode === 'string' && /^[A-Z]{4}$/.test(savedCode) ? savedCode : undefined;
-      let room = reusable ? rooms.get(reusable) : undefined;
+  socket.on('host:create', (saved, ack) => {
+    guarded<HostClaim | null>(ack, null, (reply) => {
+      const claim: HostClaim | undefined =
+        typeof saved?.code === 'string' && /^[A-Z]{4}$/.test(saved.code) && typeof saved?.key === 'string' && /^[\w-]{16,64}$/.test(saved.key)
+          ? { code: saved.code, key: saved.key }
+          : undefined;
+      // A refreshed host tab gets its own room back, but only with the key it was given:
+      // knowing a room's code (it is on the TV for all to see) must not make you its host.
+      const existing = claim ? rooms.get(claim.code) : undefined;
+      let room = existing && existing.hostKey === claim?.key ? existing : undefined;
       if (!room) {
-        // An empty code tells the big screen the server could not give it a room.
-        if (rooms.size >= MAX_ROOMS || (HOSTED && !mayOpenRoom(address))) {
-          reply('');
+        // Null tells the big screen the server could not give it a room.
+        if (rooms.size >= MAX_ROOMS || (HOSTED && (!mayOpenRoom(address) || !mayOpenRoomGlobally('all')))) {
+          reply(null);
           return;
         }
-        room = createRoom(reusable);
+        // If the server restarted, the room is gone but the big screen still shows its code.
+        // Reopening it under the same code and key keeps what people see (and the QR) valid.
+        // A code that is taken by someone else's room just gets a fresh room instead.
+        room = createRoom(existing ? undefined : claim);
       }
       socket.data.code = room.game.code;
       socket.data.isHost = true;
       void socket.join(room.game.code);
-      reply(room.game.code);
+      reply({ code: room.game.code, key: room.hostKey });
       broadcast(room.game.code);
     });
   });
@@ -255,13 +302,15 @@ io.on('connection', (socket) => {
     guarded<JoinResult>(ack, { ok: false, error: GENERIC_ERROR }, (reply) => {
       const code = typeof req?.code === 'string' ? req.code.trim().toUpperCase() : '';
       const name = typeof req?.name === 'string' ? req.name : '';
-      const playerId = typeof req?.playerId === 'string' ? req.playerId : null;
+      const token = typeof req?.token === 'string' ? req.token : null;
       const room = rooms.get(code);
       if (!room) {
-        reply({ ok: false, error: 'No room with that code.' });
+        // Each miss is counted, so a script cannot find live rooms by trying every code.
+        const allowed = wrongCodes(address);
+        reply({ ok: false, error: allowed ? 'No room with that code.' : 'Too many wrong codes. Wait a few minutes and try again.' });
         return;
       }
-      const result = room.game.join(name, playerId);
+      const result = room.game.join(name, token);
       if (result.ok) {
         socket.data.code = code;
         socket.data.playerId = result.playerId;

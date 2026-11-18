@@ -14,6 +14,8 @@ interface Session {
   code: string;
   name: string;
   playerId: string;
+  /** Private proof of identity for rejoining. Never shown or sent to other players. */
+  token: string;
 }
 
 function loadSession(): Session | null {
@@ -21,8 +23,13 @@ function loadSession(): Session | null {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<Session>;
-    if (typeof parsed.code === 'string' && typeof parsed.name === 'string' && typeof parsed.playerId === 'string') {
-      return { code: parsed.code, name: parsed.name, playerId: parsed.playerId };
+    if (
+      typeof parsed.code === 'string' &&
+      typeof parsed.name === 'string' &&
+      typeof parsed.playerId === 'string' &&
+      typeof parsed.token === 'string'
+    ) {
+      return { code: parsed.code, name: parsed.name, playerId: parsed.playerId, token: parsed.token };
     }
   } catch {
     // Private browsing can block storage; the player just joins by hand.
@@ -405,12 +412,12 @@ export function Player(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const join = useCallback((code: string, name: string, playerId: string | null, silent: boolean, attempt = 0): void => {
+  const join = useCallback((code: string, name: string, token: string | null, silent: boolean, attempt = 0): void => {
     if (retry.current) clearTimeout(retry.current);
     if (silent) setRejoining(true);
-    socket.emit('player:join', { code, name, playerId }, (result: JoinResult) => {
+    socket.emit('player:join', { code, name, token }, (result: JoinResult) => {
       if (result.ok) {
-        const next: Session = { code: code.trim().toUpperCase(), name: name.trim(), playerId: result.playerId };
+        const next: Session = { code: code.trim().toUpperCase(), name: name.trim(), playerId: result.playerId, token: result.token };
         saveSession(next);
         setSession(next);
         setJoined(true);
@@ -421,7 +428,7 @@ export function Player(): ReactElement {
       // After a server restart the phones often reconnect before the big screen has
       // reopened the room. Giving up at once used to dump everyone on the join form.
       if (silent && attempt < REJOIN_ATTEMPTS) {
-        retry.current = setTimeout(() => join(code, name, playerId, true, attempt + 1), REJOIN_DELAY_MS);
+        retry.current = setTimeout(() => join(code, name, token, true, attempt + 1), REJOIN_DELAY_MS);
         return;
       }
       saveSession(null);
@@ -457,7 +464,7 @@ export function Player(): ReactElement {
         saveSession(null);
         setSession(null);
         setJoined(false);
-      } else if (saved) join(saved.code, saved.name, saved.playerId, true);
+      } else if (saved) join(saved.code, saved.name, saved.token, true);
       else setJoined(false);
     };
     // Removed from the lobby by the big screen: forget the seat so this phone does not rejoin by itself.

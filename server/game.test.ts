@@ -5,6 +5,9 @@ import { TWIST_KINDS, followsTwist } from '../shared/twist';
 import { listPacks, loadPrompts, loadWords } from './prompts';
 import { FINAL_POINTS_PER_VOTE, FINAL_POINTS_PER_VOTE_NO_WORD, pairPlayers, scoreMatchup } from './scoring';
 
+/** Each test player's private rejoin token, by public id. */
+const tokenOf = new Map<string, string>();
+
 /** An answer that follows whatever rule the final round has (or any answer when there is no rule). */
 function obey(twist: FinalTwist | null, tag: string): string {
   if (!twist) return `answer from ${tag}`;
@@ -69,6 +72,7 @@ describe('Game flow', () => {
     const ids = names.map((name) => {
       const result = game.join(name, null);
       if (!result.ok) throw new Error(result.error);
+      tokenOf.set(result.playerId, result.token);
       return result.playerId;
     });
     return { game, ids };
@@ -182,7 +186,7 @@ describe('Game flow', () => {
     vi.advanceTimersByTime(timing.graceMs);
     // Still gone, and they were the only eligible voter, so the matchup resolves instead of stalling.
     expect(game.phase).toBe('matchupResult');
-    expect(game.join('whoever', voter)).toEqual({ ok: true, playerId: voter });
+    expect(game.join('whoever', tokenOf.get(voter) ?? null)).toMatchObject({ ok: true, playerId: voter });
   });
 
   it('caps the room at the player limit', () => {
@@ -329,6 +333,7 @@ describe('Dropped phones, restart and rename', () => {
     const ids = names.map((name) => {
       const result = game.join(name, null);
       if (!result.ok) throw new Error(result.error);
+      tokenOf.set(result.playerId, result.token);
       return result.playerId;
     });
     return { game, ids };
@@ -350,7 +355,7 @@ describe('Dropped phones, restart and rename', () => {
     // This is the bug this guards against: the vote used to close the instant a phone dropped.
     expect(game.phase).toBe('voting');
     vi.advanceTimersByTime(timing.graceMs - 50);
-    expect(game.join('Dee', second)).toEqual({ ok: true, playerId: second });
+    expect(game.join('Dee', tokenOf.get(second) ?? null)).toMatchObject({ ok: true, playerId: second });
     vi.advanceTimersByTime(100);
     expect(game.phase).toBe('voting');
     expect(game.privateState(second).canVote).toBe(true);
@@ -366,7 +371,7 @@ describe('Dropped phones, restart and rename', () => {
     answerAll(game, ids.slice(0, 2));
     game.disconnect(slow);
     expect(game.phase).toBe('answering');
-    game.join('Cy', slow);
+    game.join('Cy', tokenOf.get(slow) ?? null);
     vi.advanceTimersByTime(timing.graceMs + 50);
     expect(game.phase).toBe('answering');
     answerAll(game, [slow]);
@@ -478,6 +483,22 @@ describe('Dropped phones, restart and rename', () => {
     expect(game.phase).toBe('gameOver');
   });
 
+  it('does not let one player take over another by knowing their public id', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    const victim = ids[0] as string;
+    // Every player can see the others' ids in the room state. That must not be enough.
+    expect(game.publicState().players.map((p) => p.id)).toContain(victim);
+    const attempt = game.join('Mallory', victim);
+    expect(attempt.ok && attempt.playerId).not.toBe(victim);
+    // The private token never appears in what the room is sent.
+    const token = tokenOf.get(victim) as string;
+    expect(JSON.stringify(game.publicState())).not.toContain(token);
+    for (const id of ids) expect(JSON.stringify(game.privateState(id))).not.toContain(token);
+    // The real owner still gets back in with it.
+    expect(game.join('whatever', token)).toMatchObject({ ok: true, playerId: victim });
+  });
+
   it('removes a player between games only', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
     expect(game.kick(ids[3] as string)).toBeNull();
@@ -515,7 +536,7 @@ describe('Dropped phones, restart and rename', () => {
         const roll = random();
         if (roll < 0.08) {
           if (away.has(id)) {
-            game.join('x', id);
+            game.join('x', tokenOf.get(id) ?? null);
             away.delete(id);
           } else {
             game.disconnect(id);
@@ -525,7 +546,10 @@ describe('Dropped phones, restart and rename', () => {
           game.skip(null);
         } else if (roll < 0.11 && ids.length < MAX_PLAYERS) {
           const late = game.join(`Late${ids.length}`, null);
-          if (late.ok) ids.push(late.playerId);
+          if (late.ok) {
+            tokenOf.set(late.playerId, late.token);
+            ids.push(late.playerId);
+          }
         } else if (roll < 0.25) {
           vi.advanceTimersByTime(Math.floor(random() * 250));
         } else if (!away.has(id)) {
@@ -586,6 +610,7 @@ describe('Final round variants and settings', () => {
     const ids = ['Ann', 'Bo', 'Cy'].map((name) => {
       const result = game.join(name, null);
       if (!result.ok) throw new Error(result.error);
+      tokenOf.set(result.playerId, result.token);
       return result.playerId;
     });
     return { game, ids };
