@@ -6,6 +6,7 @@ import { useMusic } from './music';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 import { narrationSupported, useNarration } from './narrator';
 import { audioReady, isTimedPhase, unlockAudio, useHostSounds } from './sound';
+import { useMood } from './mood';
 import { useWakeLock } from './wake';
 
 const HOST_CLAIM_KEY = 'zingers-host';
@@ -461,6 +462,7 @@ export function Host(): ReactElement {
   useNarration(state, voiceOn && unlocked);
   useMusic(state, musicOn && soundOn && unlocked);
   useWakeLock();
+  useMood(state?.phase);
 
   useEffect(() => {
     // Free hosting puts a quiet server to sleep, and the game's own traffic may not count

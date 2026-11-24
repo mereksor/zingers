@@ -1,3 +1,15 @@
+@property --glow-a {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #3a2a8a;
+}
+
+@property --glow-b {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #14506a;
+}
+
 :root {
   --bg: #1b1440;
   --bg-raised: #2a2060;
@@ -8,6 +20,13 @@
   --cool: #3ddbd9;
   --good: #7ae582;
   --radius: 18px;
+  /* The two background glows. Kept dark so text on top of them stays readable. */
+  --glow-a: #3a2a8a;
+  --glow-b: #14506a;
+  /* A registered colour property can cross-fade; a plain one would snap. */
+  transition:
+    --glow-a 1.8s ease,
+    --glow-b 1.8s ease;
   font-family: 'Nunito Variable', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
@@ -15,12 +34,81 @@
   box-sizing: border-box;
 }
 
+/* One mood per stretch of the game, set on <html> by useMood(). */
+:root[data-mood='thinking'] {
+  --glow-a: #2c3a96;
+  --glow-b: #1a4a86;
+}
+
+:root[data-mood='duel'] {
+  /* The A and B answer colours, deepened. */
+  --glow-a: #6a1f47;
+  --glow-b: #12606a;
+}
+
+:root[data-mood='reveal'] {
+  --glow-a: #5f4212;
+  --glow-b: #45288a;
+}
+
+:root[data-mood='finale'] {
+  --glow-a: #7a5310;
+  --glow-b: #6a1f47;
+}
+
 body {
   margin: 0;
   min-height: 100dvh;
-  background: radial-gradient(circle at 20% 0%, #3a2a8a 0%, var(--bg) 55%);
-  background-attachment: fixed;
+  background: var(--bg);
   color: var(--ink);
+}
+
+/*
+ * The living background: two large soft glows behind everything. They only ever
+ * animate transform and opacity, which the browser can do without repainting, so
+ * a slow laptop driving a TV does not pay for it.
+ */
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  inset: -25%;
+  z-index: -1;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+body::before {
+  background: radial-gradient(circle at 30% 25%, var(--glow-a) 0%, transparent 52%);
+  animation: glow-drift-a 23s ease-in-out infinite alternate;
+}
+
+body::after {
+  background: radial-gradient(circle at 72% 78%, var(--glow-b) 0%, transparent 48%);
+  /* A different length from the first, so the pair never repeats in step. */
+  animation: glow-drift-b 31s ease-in-out infinite alternate;
+}
+
+@keyframes glow-drift-a {
+  from {
+    transform: translate3d(-5%, -4%, 0) scale(1);
+    opacity: 0.7;
+  }
+  to {
+    transform: translate3d(7%, 6%, 0) scale(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes glow-drift-b {
+  from {
+    transform: translate3d(6%, 4%, 0) scale(1.12);
+    opacity: 0.95;
+  }
+  to {
+    transform: translate3d(-7%, -6%, 0) scale(1);
+    opacity: 0.6;
+  }
 }
 
 h1,
@@ -770,7 +858,10 @@ form.panel {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  /* Pseudo-elements are not matched by * alone, and the background lives in two of them. */
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }

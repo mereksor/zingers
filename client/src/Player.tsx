@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactEle
 import type { GameSettings, JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
 import { TWIST_INFO, TWIST_KINDS, followsTwist, twistRule, type FinalMode } from '../../shared/twist';
 import { sendAction, socket, useGameConnection, useSecondsLeft } from './socket';
+import { useMood } from './mood';
 import { useWakeLock } from './wake';
 
 const SESSION_KEY = 'zingers-player';
@@ -409,6 +410,7 @@ export function Player(): ReactElement {
   const [joined, setJoined] = useState(false);
   const [rejoining, setRejoining] = useState(false);
   useWakeLock();
+  useMood(state?.phase);
   const [error, setError] = useState<string | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
