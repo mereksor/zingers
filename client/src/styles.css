@@ -20,9 +20,26 @@
   --cool: #3ddbd9;
   --good: #7ae582;
   --radius: 18px;
+  /* Text and marks that sit on the cream cards and inputs. */
+  --points: #c2185b;
+  --ink-muted: #5b5490;
+  --placeholder: #6a6494;
+  --cool-deep: #17706e;
+  /* A card that lost its matchup, and the darker edge under the main button. */
+  --card-lost: #ddd6c6;
+  --accent-deep: #b8901a;
   /* The two background glows. Kept dark so text on top of them stays readable. */
   --glow-a: #3a2a8a;
   --glow-b: #14506a;
+  /* Glow pairs for each stretch of the game; the mood blocks below pick one. */
+  --mood-thinking-a: #2c3a96;
+  --mood-thinking-b: #1a4a86;
+  --mood-duel-a: #6a1f47;
+  --mood-duel-b: #12606a;
+  --mood-reveal-a: #5f4212;
+  --mood-reveal-b: #45288a;
+  --mood-finale-a: #7a5310;
+  --mood-finale-b: #6a1f47;
   /* A registered colour property can cross-fade; a plain one would snap. */
   transition:
     --glow-a 1.8s ease,
@@ -36,24 +53,24 @@
 
 /* One mood per stretch of the game, set on <html> by useMood(). */
 :root[data-mood='thinking'] {
-  --glow-a: #2c3a96;
-  --glow-b: #1a4a86;
+  --glow-a: var(--mood-thinking-a);
+  --glow-b: var(--mood-thinking-b);
 }
 
 :root[data-mood='duel'] {
   /* The A and B answer colours, deepened. */
-  --glow-a: #6a1f47;
-  --glow-b: #12606a;
+  --glow-a: var(--mood-duel-a);
+  --glow-b: var(--mood-duel-b);
 }
 
 :root[data-mood='reveal'] {
-  --glow-a: #5f4212;
-  --glow-b: #45288a;
+  --glow-a: var(--mood-reveal-a);
+  --glow-b: var(--mood-reveal-b);
 }
 
 :root[data-mood='finale'] {
-  --glow-a: #7a5310;
-  --glow-b: #6a1f47;
+  --glow-a: var(--mood-finale-a);
+  --glow-b: var(--mood-finale-b);
 }
 
 body {
@@ -120,6 +137,18 @@ ol {
   padding: 0;
 }
 
+/* One ring for keyboard focus everywhere, bright enough to see on the dark background. */
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+h1,
+h2 {
+  /* Even line lengths, so a heading never strands one word on its last line. */
+  text-wrap: balance;
+}
+
 ul,
 ol {
   list-style: none;
@@ -168,7 +197,7 @@ ol {
   left: 50%;
   transform: translateX(-50%);
   background: var(--hot);
-  color: #fff;
+  color: var(--bg);
   padding: 0.5rem 1.2rem;
   border-radius: 999px;
   font-weight: 800;
@@ -239,7 +268,7 @@ ol {
 .restart-armed {
   border-color: var(--hot);
   background: var(--hot);
-  color: #fff;
+  color: var(--bg);
 }
 
 .sound-toggle:hover {
@@ -415,7 +444,7 @@ ol {
 
 .answer-lose {
   transform: scale(0.94);
-  background: #ddd6c6;
+  background: var(--card-lost);
 }
 
 /* A dead heat is nobody's loss: each card keeps its own color. */
@@ -448,13 +477,13 @@ ol {
 }
 
 .answer-points {
-  color: #c2185b;
+  color: var(--points);
   font-size: 1.2em;
 }
 
 .answer-votes {
   flex-basis: 100%;
-  color: #5b5490;
+  color: var(--ink-muted);
   font-size: 1em;
 }
 
@@ -539,11 +568,11 @@ ol {
   flex-basis: 100%;
   font-size: 0.8em;
   font-weight: 800;
-  color: #17706e;
+  color: var(--cool-deep);
 }
 
 .word-tag-missed {
-  color: #c2185b;
+  color: var(--points);
 }
 
 .scoreboard {
@@ -658,7 +687,7 @@ form.panel {
   font-weight: 700;
   padding: 0.8rem 1rem;
   border-radius: var(--radius);
-  border: 3px solid transparent;
+  border: 3px solid var(--ink);
   background: var(--ink);
   color: var(--bg);
   width: 100%;
@@ -666,7 +695,7 @@ form.panel {
 }
 
 .input::placeholder {
-  color: #6a6494;
+  color: var(--placeholder);
 }
 
 /* Lighter than typed text, so the example code is not mistaken for a real one. */
@@ -677,11 +706,6 @@ form.panel {
 
 .phone-timer-low {
   color: var(--hot);
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--cool);
 }
 
 .input-code {
@@ -707,7 +731,7 @@ form.panel {
   border-radius: var(--radius);
   background: var(--accent);
   color: var(--bg);
-  box-shadow: 0 0.3rem 0 #b8901a;
+  box-shadow: 0 0.3rem 0 var(--accent-deep);
   cursor: pointer;
   overflow-wrap: anywhere;
 }
@@ -721,7 +745,7 @@ form.panel {
 
 .button:active {
   transform: translateY(0.2rem);
-  box-shadow: 0 0.1rem 0 #b8901a;
+  box-shadow: 0 0.1rem 0 var(--accent-deep);
 }
 
 .button:disabled {
@@ -752,7 +776,7 @@ form.panel {
 
 .vote-count {
   margin-left: 0.6rem;
-  color: #c2185b;
+  color: var(--points);
 }
 
 @media (max-width: 700px) {
@@ -961,7 +985,7 @@ form.panel {
 .chip-remove:hover,
 .chip-remove-armed {
   background: var(--hot);
-  color: #fff;
+  color: var(--bg);
 }
 
 .answer-card {
@@ -978,7 +1002,7 @@ form.panel {
   place-items: center;
   border-radius: 50%;
   font-weight: 900;
-  color: #fff;
+  color: var(--bg);
 }
 
 .answer-0 .answer-letter {
@@ -986,8 +1010,7 @@ form.panel {
 }
 
 .answer-1 .answer-letter {
-  /* Darker than --cool so the white letter stays readable. */
-  background: #17706e;
+  background: var(--cool);
 }
 
 .vote-letter {
@@ -998,7 +1021,7 @@ form.panel {
   margin-right: 0.6em;
   border-radius: 50%;
   font-size: 0.85em;
-  color: #fff;
+  color: var(--bg);
   vertical-align: middle;
 }
 
@@ -1007,7 +1030,7 @@ form.panel {
 }
 
 .vote-1 .vote-letter {
-  background: #17706e;
+  background: var(--cool);
 }
 
 /* ---- Packs, settings and final-round rules ---- */
@@ -1039,7 +1062,7 @@ form.panel {
 
 .twist-banned {
   background: var(--hot);
-  color: #fff;
+  color: var(--bg);
   text-decoration: line-through;
 }
 
