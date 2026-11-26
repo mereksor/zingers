@@ -407,6 +407,8 @@ io.on('connection', (socket) => {
         const mayReopen = claim !== undefined && !existing && (!HOSTED || issuedHere(claim));
         room = createRoom(mayReopen ? claim : undefined);
       }
+      // And the other way round: a phone that becomes a big screen gives up its seat.
+      releaseSeat();
       socket.data.code = room.game.code;
       socket.data.isHost = true;
       void socket.join(room.game.code);
@@ -417,6 +419,12 @@ io.on('connection', (socket) => {
 
   socket.on('player:join', (req, ack) => {
     guarded<JoinResult>(ack, { ok: false, error: GENERIC_ERROR }, (reply) => {
+      // A big screen is never also a player. Without this, a connection could open its
+      // own room to become "a host", then join someone else's and carry that power in.
+      if (socket.data.isHost) {
+        reply({ ok: false, error: 'This screen is running a game. Join from a phone instead.' });
+        return;
+      }
       const code = typeof req?.code === 'string' ? req.code.trim().toUpperCase() : '';
       const name = typeof req?.name === 'string' ? req.name : '';
       const token = typeof req?.token === 'string' ? req.token : null;

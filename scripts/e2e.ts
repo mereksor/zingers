@@ -80,16 +80,31 @@ function connect(address?: string): Promise<Client> {
     socket.on('kicked', () => {
       client.kicked = true;
     });
-    socket.on('connect', () => resolve(client));
+    const giveUp = setTimeout(() => reject(new Error(`could not connect to ${url} within 8 seconds`)), 8000);
+    socket.on('connect', () => {
+      clearTimeout(giveUp);
+      resolve(client);
+    });
     socket.on('connect_error', (error) => reject(new Error(`could not connect to ${url}: ${error.message}`)));
   });
 }
 
+/** Fails loudly, naming the request, when the server never answers it. A silent hang helps nobody. */
+function answered<T>(what: string, run: (resolve: (value: T) => void) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no reply from the server to: ${what}`)), 8000);
+    run((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+  });
+}
+
 const claimRoom = (client: Client, saved: HostClaim | null): Promise<HostClaim | null> =>
-  new Promise((resolve) => client.socket.emit('host:create', saved, resolve));
+  answered('host:create', (resolve) => client.socket.emit('host:create', saved, resolve));
 
 const joinRoom = (client: Client, code: string, name: string, token: string | null): Promise<JoinResult> =>
-  new Promise((resolve) => client.socket.emit('player:join', { code, name, token }, resolve));
+  answered(`player:join as ${name}`, (resolve) => client.socket.emit('player:join', { code, name, token }, resolve));
 
 async function seat(code: string, name: string): Promise<Seat> {
   const client = await connect();
@@ -99,7 +114,7 @@ async function seat(code: string, name: string): Promise<Seat> {
 }
 
 type Problem = string | null;
-const act = (run: (ack: (problem: Problem) => void) => void): Promise<Problem> => new Promise((resolve) => run(resolve));
+const act = (run: (ack: (problem: Problem) => void) => void): Promise<Problem> => answered('a player action', run);
 const start = (c: Client): Promise<Problem> => act((ack) => c.socket.emit('player:start', ack));
 const answer = (c: Client, promptId: string, text: string): Promise<Problem> =>
   act((ack) => c.socket.emit('player:answer', { promptId, text }, ack));
@@ -165,7 +180,7 @@ async function fullGame(): Promise<void> {
   check('a duplicate name is refused', !dup.ok && /already has that name/.test(dup.error));
   const blank = await joinRoom(stranger, claim.code, '   ', null);
   check('a blank name is refused', !blank.ok);
-  const odd = await joinRoom(stranger, claim.code, '<b>Zoë 😀</b>', null);
+  const odd = await joinRoom(stranger, claim.code, '<b>Zo\u00eb \u{1F600}</b>', null);
   check('a name with symbols and emoji is accepted', odd.ok);
   await until('fifth player listed', () => host.state?.players.length === 5);
 
@@ -199,7 +214,8 @@ async function fullGame(): Promise<void> {
   const firstTodo = ann.priv?.todo[0];
   const secondTodo = ann.priv?.todo[1];
   if (!firstTodo || !secondTodo) throw new Error('no prompts dealt');
-  const wild = '<script>alert(1)</script> & "quotes" ñ 你好 😀 damn!!';
+  // Accents, CJK and an emoji, written as escapes: the repo keeps literal emoji out of source.
+  const wild = '<script>alert(1)</script> & "quotes" \u00f1 \u4f60\u597d \u{1F600} damn!!';
   check('an answer with code, symbols and emoji is accepted as typed', (await answer(ann, firstTodo.promptId, wild)) === null);
   check('answering the same prompt twice is refused', /already/.test((await answer(ann, firstTodo.promptId, 'again')) ?? ''));
   check('an empty answer is refused', (await answer(ann, secondTodo.promptId, '   ')) !== null);
@@ -358,6 +374,15 @@ async function fullGame(): Promise<void> {
   const grabbed = await claimRoom(intruder, { code: claim.code, key: 'made-up-key-0123456789' });
   check('a room code with a made-up key does not make you its host', grabbed !== null && grabbed.code !== claim.code);
   check('the intruder cannot restart or skip the real game', (await skip(intruder)) !== null || phase(host) === 'lobby');
+  const sneak = await connect();
+  await claimRoom(sneak, null);
+  const sneakJoin = await joinRoom(sneak, claim.code, 'Sneak', null);
+  check('a big-screen connection cannot join another room as a player', !sneakJoin.ok);
+  await restart(sneak);
+  await skip(sneak);
+  await sleep(100);
+  check('and so cannot carry host powers into that room', host.state?.players.some((p) => p.name === 'Sneak') === false);
+  sneak.socket.close();
   const refreshed = await connect();
   const reclaimed = await claimRoom(refreshed, claim);
   check('the real big screen gets its room back after a refresh', reclaimed?.code === claim.code);
@@ -490,7 +515,18 @@ async function main(): Promise<void> {
   if (!remote) {
     const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(PORT), ZINGERS_FAST: '1', ZINGERS_NO_VOICE: '1' };
     if (hosted) Object.assign(env, { PUBLIC_URL: 'https://zingers.example.com', RENDER: '1', HOST_SECRET: 'e2e-secret' });
-    server = spawn('npx', ['tsx', 'server/index.ts'], { env, stdio: 'ignore' });
+    // A server left over from an earlier run would answer instead of the fresh one,
+    // in whatever mode it was started, and the results would mean nothing.
+    const taken = await fetch(`${url}/api/health`).then(
+      () => true,
+      () => false,
+    );
+    if (taken) {
+      console.error(`Port ${PORT} is already in use. Stop whatever is running there (lsof -ti:${PORT} | xargs kill) and try again.`);
+      process.exit(1);
+    }
+    // Its own process group, so stopping it also stops the node process npx starts underneath.
+    server = spawn('npx', ['tsx', 'server/index.ts'], { env, stdio: 'ignore', detached: true });
     for (let i = 0; i < 100; i++) {
       try {
         if ((await fetch(`${url}/api/health`)).ok) break;
@@ -510,7 +546,13 @@ async function main(): Promise<void> {
     failures.push(`stopped early: ${error instanceof Error ? error.message : String(error)}`);
     console.log(`  FAIL  ${failures[failures.length - 1]}`);
   } finally {
-    server?.kill();
+    if (server?.pid) {
+      try {
+        process.kill(-server.pid);
+      } catch {
+        // Already gone.
+      }
+    }
   }
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length) console.log(failures.map((f) => `  - ${f}`).join('\n'));
