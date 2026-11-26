@@ -499,6 +499,30 @@ describe('Dropped phones, restart and rename', () => {
     expect(game.join('whatever', token)).toMatchObject({ ok: true, playerId: victim });
   });
 
+  it('hands a seat over by name with a new token, and not at all when that is switched off', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    game.start(ids[0] as string);
+    const ann = ids[0] as string;
+    const oldToken = tokenOf.get(ann) as string;
+    game.disconnect(ann);
+
+    // Among friends: typing the name takes the seat, and the old device's token stops working.
+    const taken = game.join('ann', null);
+    expect(taken).toMatchObject({ ok: true, playerId: ann });
+    expect(taken.ok && taken.token).not.toBe(oldToken);
+    expect(game.hasToken(oldToken)).toBe(false);
+    const stale = game.join('Ann', oldToken);
+    expect(stale.ok && stale.playerId).not.toBe(ann);
+
+    // On a public server the name alone gets nothing.
+    const { game: open, ids: openIds } = setup(['Ann', 'Bo', 'Cy']);
+    open.allowNameReturn = false;
+    open.start(openIds[0] as string);
+    open.disconnect(openIds[0] as string);
+    expect(open.join('Ann', null)).toEqual({ ok: false, error: 'Someone already has that name.' });
+    expect(open.join('Ann', tokenOf.get(openIds[0] as string) ?? null)).toMatchObject({ ok: true, playerId: openIds[0] });
+  });
+
   it('removes a player between games only', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
     expect(game.kick(ids[3] as string)).toBeNull();

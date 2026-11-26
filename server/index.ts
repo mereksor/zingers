@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -42,7 +42,8 @@ const ROOM_BURST = { limit: 8, windowMs: 10 * 60_000 };
 /** New rooms across all visitors, as a backstop if per-address counting is ever fooled. */
 const ROOM_BURST_GLOBAL = { limit: 40, windowMs: 60_000 };
 /** Wrong room codes one address may try, so codes cannot be found by guessing. */
-const WRONG_CODE_BURST = { limit: 12, windowMs: 5 * 60_000 };
+// Sized so a household's phones retrying after a server restart do not trip it.
+const WRONG_CODE_BURST = { limit: 40, windowMs: 5 * 60_000 };
 /** Messages one connection may send per window. A real player sends a handful per minute. */
 const MESSAGE_BURST = { limit: 40, windowMs: 5_000 };
 // ZINGERS_FAST=1 shortens the "watch the screen" pauses so a test game with bots takes about a minute.
@@ -110,22 +111,33 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string,
 });
 
 /** A sliding-window counter: true while `key` is still under its limit. */
-function makeLimiter(rule: { limit: number; windowMs: number }): (key: string) => boolean {
+interface Limiter {
+  /** Records one use. False when the key was already at its limit (and records nothing). */
+  use(key: string): boolean;
+  /** Whether the key is at its limit right now, without recording anything. */
+  full(key: string): boolean;
+}
+
+function makeLimiter(rule: { limit: number; windowMs: number }): Limiter {
   const hits = new Map<string, number[]>();
   setInterval(() => {
     const cutoff = Date.now() - rule.windowMs;
     for (const [key, times] of hits) if ((times[times.length - 1] ?? 0) < cutoff) hits.delete(key);
   }, rule.windowMs).unref();
-  return (key) => {
+  const recentFor = (key: string): number[] => {
     const cutoff = Date.now() - rule.windowMs;
     const recent = (hits.get(key) ?? []).filter((time) => time > cutoff);
-    if (recent.length >= rule.limit) {
-      hits.set(key, recent);
-      return false;
-    }
-    recent.push(Date.now());
     hits.set(key, recent);
-    return true;
+    return recent;
+  };
+  return {
+    full: (key) => recentFor(key).length >= rule.limit,
+    use: (key) => {
+      const recent = recentFor(key);
+      if (recent.length >= rule.limit) return false;
+      recent.push(Date.now());
+      return true;
+    },
   };
 }
 
@@ -183,13 +195,38 @@ function broadcast(code: string): void {
   }
 }
 
+/**
+ * Signs host keys. With HOST_SECRET set, a key issued before a restart can still be
+ * checked after it. Without one, a fresh secret is made at every start, so old keys
+ * simply stop verifying.
+ */
+const HOST_SECRET = process.env.HOST_SECRET || randomBytes(32).toString('hex');
+
+function signature(code: string, nonce: string): string {
+  return createHmac('sha256', HOST_SECRET).update(`${code}.${nonce}`).digest('base64url');
+}
+
+/** A host key is "<nonce>.<signature>", bound to one room code. */
+function issueHostKey(code: string): string {
+  const nonce = randomBytes(12).toString('base64url');
+  return `${nonce}.${signature(code, nonce)}`;
+}
+
+/** Whether this server issued the key for this code. Knowing a code is not enough to forge one. */
+function issuedHere(claim: HostClaim): boolean {
+  const [nonce, given] = claim.key.split('.');
+  if (!nonce || !given) return false;
+  const expected = Buffer.from(signature(claim.code, nonce));
+  const actual = Buffer.from(given);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
 function createRoom(claim?: HostClaim): Room {
   const code = claim?.code ?? newCode();
-  const room: Room = {
-    game: new Game(code, () => broadcast(code), TIMING),
-    hostKey: claim?.key ?? randomUUID(),
-    emptySince: null,
-  };
+  const game = new Game(code, () => broadcast(code), TIMING);
+  // At home a typed name is enough to get a seat back. In public it would let anyone take one.
+  game.allowNameReturn = !HOSTED;
+  const room: Room = { game, hostKey: claim?.key ?? issueHostKey(code), emptySince: null };
   rooms.set(code, room);
   return room;
 }
@@ -251,12 +288,19 @@ io.on('connection', (socket) => {
 
   // Drop messages from a connection that is flooding, and tell it why if it asked for a reply.
   socket.use((packet, next) => {
-    if (maySend(socket.id)) {
+    if (maySend.use(socket.id)) {
       next();
       return;
     }
     const ack = packet[packet.length - 1];
-    if (typeof ack === 'function') (ack as (problem: string) => void)('Slow down a moment.');
+    if (typeof ack !== 'function') return;
+    // Each event expects its own kind of reply, and the phone only shows an error it can read.
+    const slow = 'Slow down a moment.';
+    const reply = ack as (value: unknown) => void;
+    if (packet[0] === 'player:join') reply({ ok: false, error: slow } satisfies JoinResult);
+    else if (packet[0] === 'host:create') reply(null);
+    else if (packet[0] === 'net:check') reply(undefined);
+    else reply(slow);
   });
 
   /** Resolves the room and player for a player action, or reports why it cannot. */
@@ -272,7 +316,7 @@ io.on('connection', (socket) => {
   socket.on('host:create', (saved, ack) => {
     guarded<HostClaim | null>(ack, null, (reply) => {
       const claim: HostClaim | undefined =
-        typeof saved?.code === 'string' && /^[A-Z]{4}$/.test(saved.code) && typeof saved?.key === 'string' && /^[\w-]{16,64}$/.test(saved.key)
+        typeof saved?.code === 'string' && /^[A-Z]{4}$/.test(saved.code) && typeof saved?.key === 'string' && /^[\w.-]{16,128}$/.test(saved.key)
           ? { code: saved.code, key: saved.key }
           : undefined;
       // A refreshed host tab gets its own room back, but only with the key it was given:
@@ -280,15 +324,23 @@ io.on('connection', (socket) => {
       const existing = claim ? rooms.get(claim.code) : undefined;
       let room = existing && existing.hostKey === claim?.key ? existing : undefined;
       if (!room) {
-        // Null tells the big screen the server could not give it a room.
-        if (rooms.size >= MAX_ROOMS || (HOSTED && (!mayOpenRoom(address) || !mayOpenRoomGlobally('all')))) {
+        // Null tells the big screen the server could not give it a room. Both limits are
+        // checked before either is charged, so a refusal costs the visitor nothing.
+        if (rooms.size >= MAX_ROOMS || (HOSTED && (mayOpenRoom.full(address) || mayOpenRoomGlobally.full('all')))) {
           reply(null);
           return;
         }
+        if (HOSTED) {
+          mayOpenRoom.use(address);
+          mayOpenRoomGlobally.use('all');
+        }
         // If the server restarted, the room is gone but the big screen still shows its code.
-        // Reopening it under the same code and key keeps what people see (and the QR) valid.
-        // A code that is taken by someone else's room just gets a fresh room instead.
-        room = createRoom(existing ? undefined : claim);
+        // Reopening it under the same code keeps what people see (and the QR) valid, but only
+        // for a key this server issued: otherwise anyone who saw the code on the TV could
+        // claim the room before the real big screen reconnects. At home that proof is
+        // skipped, because a restart there loses the secret and only friends are present.
+        const mayReopen = claim !== undefined && !existing && (!HOSTED || issuedHere(claim));
+        room = createRoom(mayReopen ? claim : undefined);
       }
       socket.data.code = room.game.code;
       socket.data.isHost = true;
@@ -304,10 +356,17 @@ io.on('connection', (socket) => {
       const name = typeof req?.name === 'string' ? req.name : '';
       const token = typeof req?.token === 'string' ? req.token : null;
       const room = rooms.get(code);
+      // An address that has guessed too many wrong codes is shut out of joining at all,
+      // right or wrong: otherwise it could keep guessing until a code happened to work.
+      // Players already in a game are let through, so they can still reconnect.
+      const known = room !== undefined && token !== null && room.game.hasToken(token);
+      if (!known && wrongCodes.full(address)) {
+        reply({ ok: false, error: 'Too many wrong codes. Wait a few minutes and try again.' });
+        return;
+      }
       if (!room) {
-        // Each miss is counted, so a script cannot find live rooms by trying every code.
-        const allowed = wrongCodes(address);
-        reply({ ok: false, error: allowed ? 'No room with that code.' : 'Too many wrong codes. Wait a few minutes and try again.' });
+        wrongCodes.use(address);
+        reply({ ok: false, error: 'No room with that code.' });
         return;
       }
       const result = room.game.join(name, token);

@@ -84,7 +84,11 @@ The same code runs on a laptop or on the public internet. It switches to hosted 
 - Host powers need a private key issued when the room is opened, so knowing a room code is
   not enough to control someone else's game. Players rejoin with a private token; the ids
   everyone can see are not accepted as proof of identity.
-- An address that tries 12 wrong room codes in 5 minutes is blocked from guessing more.
+- An address that tries 40 wrong room codes in 5 minutes cannot join any room, right code or
+  wrong, until the window passes. Players already in a game can still reconnect.
+- Host keys are signed with `HOST_SECRET` (Render generates one), so after a restart a room
+  code can only be reopened by the big screen that owned it.
+- A dropped player's seat cannot be taken by typing their name (it still can at home).
 - Visitor addresses for these limits come only from headers the hosting provider writes
   (Cloudflare on Render, Fly's own proxy). On another host, set `CLIENT_IP_HEADER`.
 - Many games can run at once, each in its own room. Rooms live in memory, so a restart or
@@ -95,6 +99,9 @@ screen pings `/api/health` every few minutes so a game in progress keeps it awak
 
 ## Testing
 
+- `npm run e2e` starts a throwaway server and plays whole games against it over real
+  connections, checking about 70 behaviours. `npm run e2e -- hosted` does the same in
+  hosted mode; `npm run e2e -- https://your.site` tests a live deployment.
 - `npm test` runs the game-logic tests (scoring, pairing, a full 10-player game, content files).
 - `ZINGERS_FAST=1 npm start` shortens the pauses between screens; with
   `npm run bots -- CODE 10 start` a whole game plays itself in about two minutes.

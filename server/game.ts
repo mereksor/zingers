@@ -107,6 +107,8 @@ export class Game {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private deck: string[] = [];
   private graceTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** Whether a disconnected player's seat can be reclaimed by typing their name. Off on a public server. */
+  allowNameReturn = true;
 
   constructor(
     readonly code: string,
@@ -160,11 +162,18 @@ export class Game {
   join(rawName: string, token: string | null): JoinResult {
     const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
 
-    const returning =
-      (token ? this.players.find((p) => p.token === token) : undefined) ??
-      // Lets someone back in after clearing their browser or switching phones.
-      this.players.find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase());
+    const byToken = token ? this.players.find((p) => p.token === token) : undefined;
+    // Lets someone back in by name after clearing their browser or switching phones.
+    // Only among people who trust each other: on a public server a name is not proof of anything.
+    const byName =
+      !byToken && this.allowNameReturn
+        ? this.players.find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase())
+        : undefined;
+    const returning = byToken ?? byName;
     if (returning) {
+      // A seat handed over by name gets a new token, so the device that held the old
+      // one cannot keep acting as this player alongside the new one.
+      if (byName) returning.token = randomUUID();
       returning.connected = true;
       returning.awaySince = null;
       this.onChange();
@@ -240,6 +249,11 @@ export class Game {
     player.name = name;
     this.onChange();
     return null;
+  }
+
+  /** Whether this private token belongs to a player here. Used to let known players past a join block. */
+  hasToken(token: string): boolean {
+    return this.players.some((p) => p.token === token);
   }
 
   hasPlayer(playerId: string): boolean {

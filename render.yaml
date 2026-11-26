@@ -14,3 +14,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 24
+      # Signs the big screen's host key, so a room can be reclaimed safely after a restart.
+      - key: HOST_SECRET
+        generateValue: true
