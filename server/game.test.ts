@@ -532,7 +532,8 @@ describe('Dropped phones, restart and rename', () => {
     expect(game.kick(ids[2] as string)).toMatch(/between games/);
   });
 
-  it('always finishes, with consistent points, under random drops and rejoins', () => {
+  // 40 whole games; given room so a busy machine does not turn slowness into a failure.
+  it('always finishes, with consistent points, under random drops and rejoins', { timeout: 30_000 }, () => {
     for (let seed = 1; seed <= 40; seed++) {
       // Seeded so a failure can be replayed.
       let state = seed * 2654435761;

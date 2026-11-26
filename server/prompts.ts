@@ -40,7 +40,20 @@ function readPack(id: string): Pack | null {
   }
 }
 
+// The pack list goes out with every state update, which can be several a second.
+// Reading five files from disk each time is wasteful, and crawls when the disk is busy.
+// A few seconds of memory keeps edits to the pack files showing up almost at once.
+const LIST_TTL_MS = 3000;
+let listed: { at: number; packs: PackInfo[] } | null = null;
+
 export function listPacks(): PackInfo[] {
+  if (listed && Date.now() - listed.at < LIST_TTL_MS) return listed.packs;
+  const packs = readPackList();
+  listed = { at: Date.now(), packs };
+  return packs;
+}
+
+function readPackList(): PackInfo[] {
   const ids = readdirSync(PACK_DIR)
     .filter((file) => file.endsWith('.json'))
     .map((file) => file.slice(0, -'.json'.length));
