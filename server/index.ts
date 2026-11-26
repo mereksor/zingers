@@ -44,6 +44,9 @@ const ROOM_BURST_GLOBAL = { limit: 40, windowMs: 60_000 };
 /** Wrong room codes one address may try, so codes cannot be found by guessing. */
 // Sized so a household's phones retrying after a server restart do not trip it.
 const WRONG_CODE_BURST = { limit: 40, windowMs: 5 * 60_000 };
+/** Messages one address may send per window across all its connections, and how many connections it may hold. */
+const VISITOR_BURST = { limit: 2000, windowMs: 5_000 };
+const MAX_CONNECTIONS_PER_ADDRESS = 300;
 /** Messages one connection may send per window. A real player sends a handful per minute. */
 const MESSAGE_BURST = { limit: 40, windowMs: 5_000 };
 // ZINGERS_FAST=1 shortens the "watch the screen" pauses so a test game with bots takes about a minute.
@@ -145,6 +148,8 @@ const mayOpenRoom = makeLimiter(ROOM_BURST);
 const mayOpenRoomGlobally = makeLimiter(ROOM_BURST_GLOBAL);
 const wrongCodes = makeLimiter(WRONG_CODE_BURST);
 const maySend = makeLimiter(MESSAGE_BURST);
+const visitorMaySend = makeLimiter(VISITOR_BURST);
+const connectionsFrom = new Map<string, number>();
 const rooms = new Map<string, Room>();
 
 /**
@@ -237,6 +242,15 @@ function createRoom(claim?: HostClaim): Room {
  * the provider itself writes: anything the visitor can set would let them pose as a
  * new person on every request.
  */
+let addressSourceLogged = false;
+
+/** Says once, in the server log, where visitor addresses are coming from, so a deploy can be checked. */
+function noteAddressSource(source: string): void {
+  if (addressSourceLogged) return;
+  addressSourceLogged = true;
+  console.log(`  Visitor addresses are read from: ${source}`);
+}
+
 function visitorAddress(headers: Record<string, string | string[] | undefined>, direct: string): string {
   if (!HOSTED) return direct;
   const header = (name: string): string | undefined => {
@@ -245,10 +259,28 @@ function visitorAddress(headers: Record<string, string | string[] | undefined>, 
   };
   // Set CLIENT_IP_HEADER to name the trusted header on other hosts.
   const named = process.env.CLIENT_IP_HEADER?.toLowerCase();
-  if (named) return header(named) ?? direct;
+  if (named) {
+    noteAddressSource(header(named) ? `the ${named} header` : `the direct connection (${named} header missing)`);
+    return header(named) ?? direct;
+  }
   // Render sits behind Cloudflare, and Fly behind its own proxy; both overwrite these.
-  if (process.env.RENDER) return header('cf-connecting-ip') ?? lastForwarded(header('x-forwarded-for')) ?? direct;
-  if (process.env.FLY_APP_NAME) return header('fly-client-ip') ?? direct;
+  if (process.env.RENDER) {
+    const cloudflare = header('cf-connecting-ip');
+    const forwarded = lastForwarded(header('x-forwarded-for'));
+    noteAddressSource(
+      cloudflare
+        ? 'the cf-connecting-ip header'
+        : forwarded
+          ? 'the last x-forwarded-for entry (cf-connecting-ip missing: visitors may be lumped together)'
+          : 'the direct connection (no proxy headers: visitors may be lumped together)',
+    );
+    return cloudflare ?? forwarded ?? direct;
+  }
+  if (process.env.FLY_APP_NAME) {
+    noteAddressSource(header('fly-client-ip') ? 'the fly-client-ip header' : 'the direct connection (fly-client-ip missing)');
+    return header('fly-client-ip') ?? direct;
+  }
+  noteAddressSource('the direct connection (set CLIENT_IP_HEADER if this server is behind a proxy)');
   // Unknown host: with no proxy in front, every forwarding header is the visitor's own
   // words, so none is trusted. Behind a proxy this lumps visitors together (the limits
   // get stricter, never looser) until CLIENT_IP_HEADER says which header to believe.
@@ -286,9 +318,42 @@ io.on('connection', (socket) => {
 
   const address = visitorAddress(socket.handshake.headers, socket.handshake.address);
 
+  // One visitor opening connection after connection would otherwise sidestep the
+  // per-connection message limit. Generous on purpose: a whole dorm can share an address.
+  const open = (connectionsFrom.get(address) ?? 0) + 1;
+  if (HOSTED && open > MAX_CONNECTIONS_PER_ADDRESS) {
+    socket.disconnect(true);
+    return;
+  }
+  connectionsFrom.set(address, open);
+  socket.on('disconnect', () => {
+    const left = (connectionsFrom.get(address) ?? 1) - 1;
+    if (left <= 0) connectionsFrom.delete(address);
+    else connectionsFrom.set(address, left);
+  });
+
+  /**
+   * Gives up whatever seat this connection holds. Without it, a phone that joined a
+   * second room stayed "connected" in the first forever, and that room waited on a ghost.
+   */
+  const releaseSeat = (): void => {
+    const { code, playerId } = socket.data;
+    socket.data.playerId = null;
+    if (!code || !playerId) return;
+    if (!socket.data.isHost) {
+      socket.data.code = null;
+      void socket.leave(code);
+    }
+    // The same player may still be connected from another tab.
+    const stillHere = [...(io.sockets.adapter.rooms.get(code) ?? [])].some(
+      (id) => id !== socket.id && io.sockets.sockets.get(id)?.data.playerId === playerId,
+    );
+    if (!stillHere) rooms.get(code)?.game.disconnect(playerId);
+  };
+
   // Drop messages from a connection that is flooding, and tell it why if it asked for a reply.
   socket.use((packet, next) => {
-    if (maySend.use(socket.id)) {
+    if (maySend.use(socket.id) && (!HOSTED || visitorMaySend.use(address))) {
       next();
       return;
     }
@@ -371,6 +436,8 @@ io.on('connection', (socket) => {
       }
       const result = room.game.join(name, token);
       if (result.ok) {
+        const sameSeat = socket.data.code === code && socket.data.playerId === result.playerId;
+        if (!sameSeat) releaseSeat();
         socket.data.code = code;
         socket.data.playerId = result.playerId;
         void socket.join(code);
@@ -456,15 +523,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    const { code, playerId } = socket.data;
     try {
-    const room = code ? rooms.get(code) : undefined;
-    if (!room || !code || !playerId) return;
-    // The same player may still be connected from another tab.
-    const stillHere = [...(io.sockets.adapter.rooms.get(code) ?? [])].some(
-      (id) => io.sockets.sockets.get(id)?.data.playerId === playerId,
-    );
-    if (!stillHere) room.game.disconnect(playerId);
+      releaseSeat();
     } catch (error) {
       console.error('Disconnect handling failed:', error);
     }

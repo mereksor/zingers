@@ -393,6 +393,46 @@ async function finalVariants(): Promise<void> {
   }
 }
 
+async function edgeCases(): Promise<void> {
+  console.log('\nEdge cases');
+  const hostA = await connect();
+  const roomA = await claimRoom(hostA, null);
+  const hostB = await connect();
+  const roomB = await claimRoom(hostB, null);
+  if (!roomA || !roomB) throw new Error('the server refused to open a room');
+
+  // One phone joins a second room on the same connection.
+  const wanderer = await seat(roomA.code, 'Wanderer');
+  await until('wanderer listed in the first room', () => hostA.state?.players.length === 1);
+  const moved = await joinRoom(wanderer, roomB.code, 'Wanderer', null);
+  await until('wanderer listed in the second room', () => hostB.state?.players.length === 1);
+  await sleep(150);
+  const left = hostA.state?.players.find((p) => p.id === wanderer.id);
+  check('a phone that joins a second room is marked as gone from the first', moved.ok && (left === undefined || left.connected === false));
+
+  // The VIP's phone blips: the role must not hop to the next player. A fresh room,
+  // so the wanderer's leftover seat above cannot be the one holding the role.
+  const hostC = await connect();
+  const roomC = await claimRoom(hostC, null);
+  if (!roomC) throw new Error('the server refused to open a room');
+  const ann = await seat(roomC.code, 'Ann');
+  const bo = await seat(roomC.code, 'Bo');
+  const cy = await seat(roomC.code, 'Cy');
+  await until('three players', () => hostC.state?.players.length === 3);
+  check('the first player into the room is its VIP', hostC.state?.players.find((p) => p.isVip)?.id === ann.id);
+  ann.socket.disconnect();
+  await until('drop shown', () => hostC.state?.players.find((p) => p.id === ann.id)?.connected === false);
+  check('the VIP keeps the role through a brief drop', hostC.state?.players.find((p) => p.isVip)?.id === ann.id);
+  check('nobody else can start the game in that moment', /VIP/.test((await start(bo)) ?? ''));
+  const again = await connect();
+  const back = await joinRoom(again, roomC.code, 'Ann', ann.token);
+  await sleep(100);
+  check('and is still the VIP after reconnecting', back.ok && hostC.state?.players.find((p) => p.isVip)?.id === ann.id);
+  again.socket.close();
+  hostC.socket.close();
+  for (const client of [hostA, hostB, wanderer, ann, bo, cy]) client.socket.close();
+}
+
 async function serverChecks(): Promise<void> {
   console.log('\nServer');
   const get = (path: string): Promise<Response> => fetch(`${url}${path}`);
@@ -465,6 +505,7 @@ async function main(): Promise<void> {
     await serverChecks();
     await fullGame();
     await finalVariants();
+    await edgeCases();
   } catch (error) {
     failures.push(`stopped early: ${error instanceof Error ? error.message : String(error)}`);
     console.log(`  FAIL  ${failures[failures.length - 1]}`);

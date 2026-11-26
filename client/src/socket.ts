@@ -14,7 +14,9 @@ export const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io({
 });
 
 const CHECK_TIMEOUT_MS = 2000;
-const ACTION_TIMEOUT_MS = 2500;
+// Long enough for a small hosted server on a slow moment; a truly dead link is caught
+// sooner by the connection check that runs when the phone wakes.
+const ACTION_TIMEOUT_MS = 6000;
 
 /** Drops the current connection and opens a fresh one. The page rejoins by itself on connect. */
 export function forceReconnect(): void {
@@ -76,7 +78,9 @@ export function sendAction(send: (ack: (problem: string | null) => void) => void
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    onResult(problem);
+    // "Already answered" or "already voted" means an earlier try did land (its reply
+    // was just lost or late), so to the player this is a success, not an error.
+    onResult(problem && /^You already (answered|voted)/.test(problem) ? null : problem);
   });
 }
 

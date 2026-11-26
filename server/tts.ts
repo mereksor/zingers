@@ -10,6 +10,8 @@ export const DEFAULT_VOICE: VoiceId = VOICES.find((voice) => voice === process.e
 
 const MAX_TEXT_LENGTH = 300;
 const CACHE_LIMIT = 300;
+// A long voting line is about 700 KB of audio, so the count alone could reach 200 MB.
+const CACHE_MAX_BYTES = 64 * 1024 * 1024;
 
 interface Speaker {
   generate(text: string, options: { voice: string }): Promise<{ toWav(): ArrayBuffer }>;
@@ -19,6 +21,28 @@ let speaker: Speaker | null = null;
 let loading: Promise<void> | null = null;
 let failed = false;
 const cache = new Map<string, Buffer>();
+let cacheBytes = 0;
+
+/** Reads a clip and marks it as just used, so the lines said every round are the last to go. */
+function cached(key: string): Buffer | undefined {
+  const hit = cache.get(key);
+  if (hit) {
+    // A Map remembers insertion order: putting the entry back moves it to the newest end.
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function remember(key: string, wav: Buffer): void {
+  cache.set(key, wav);
+  cacheBytes += wav.length;
+  while (cache.size > 1 && (cache.size > CACHE_LIMIT || cacheBytes > CACHE_MAX_BYTES)) {
+    const oldest = cache.keys().next().value as string;
+    cacheBytes -= cache.get(oldest)?.length ?? 0;
+    cache.delete(oldest);
+  }
+}
 // The model handles one sentence at a time, so requests wait in line in the order they arrived.
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -49,19 +73,17 @@ export async function synthesize(rawText: string, voice: VoiceId = DEFAULT_VOICE
   const text = rawText.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
   if (!text || !speaker) return null;
   const key = `${voice}|${text}`;
-  const hit = cache.get(key);
+  const hit = cached(key);
   if (hit) return hit;
 
   const model = speaker;
   const job = queue.then(async () => {
     // Another request for the same sentence may have finished while this one waited.
-    const done = cache.get(key);
+    const done = cached(key);
     if (done) return done;
     const audio = await model.generate(text, { voice });
     const wav = Buffer.from(audio.toWav());
-    cache.set(key, wav);
-    // Oldest out first; lines like "Vote now." get re-added constantly and so stay.
-    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
+    remember(key, wav);
     return wav;
   });
   queue = job.catch(() => undefined);

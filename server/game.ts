@@ -265,7 +265,9 @@ export class Game {
   }
 
   private get vipId(): string | null {
-    return (this.players.find((p) => p.connected) ?? this.players[0])?.id ?? null;
+    // The VIP keeps the role through a brief drop (the same grace period used for
+    // waiting on answers), so the Start button does not hop between phones on a blip.
+    return (this.players.find((p) => this.isAwaited(p.id)) ?? this.players[0])?.id ?? null;
   }
 
   /** True while the game should still wait on this player: connected, or dropped only moments ago. */
