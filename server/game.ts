@@ -362,7 +362,10 @@ export class Game {
 
   private startRound(round: number): void {
     this.round = round;
-    const ids = this.players.map((p) => p.id);
+    // Deal only to players who are still here: someone long gone would forfeit every
+    // matchup and hand out free points. Too few left to pair up, and everyone is dealt in.
+    const present = this.players.filter((p) => this.isAwaited(p.id));
+    const ids = (present.length >= MIN_PLAYERS ? present : this.players).map((p) => p.id);
 
     if (round <= HEAD_TO_HEAD_ROUNDS) {
       this.matchups = pairPlayers(shuffle(ids)).map((pair): Matchup => ({

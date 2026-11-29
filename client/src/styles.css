@@ -963,6 +963,7 @@ form.panel {
 .phone-footer {
   display: flex;
   justify-content: center;
+  gap: 0.6rem;
 }
 
 /* ---- Skip, remove, and A/B labels ---- */

@@ -393,14 +393,15 @@ async function fullGame(): Promise<void> {
 /** A short game per final-round variant: skip to the final and check its rule is applied. */
 async function finalVariants(): Promise<void> {
   console.log('\nFinal-round variants');
+  // One room for all four, restarted in between: a live server only lets one address open a few rooms.
+  const host = await connect();
+  const claim = await claimRoom(host, null);
+  if (!claim) throw new Error('the server refused to open a room');
+  const seats: Seat[] = [];
+  for (const name of ['Ann', 'Bo', 'Cy']) seats.push(await seat(claim.code, name));
+  const [ann] = seats;
+  if (!ann) throw new Error('no seat');
   for (const kind of TWIST_KINDS) {
-    const host = await connect();
-    const claim = await claimRoom(host, null);
-    if (!claim) throw new Error('the server refused to open a room');
-    const seats: Seat[] = [];
-    for (const name of ['Ann', 'Bo', 'Cy']) seats.push(await seat(claim.code, name));
-    const [ann] = seats;
-    if (!ann) throw new Error('no seat');
     const configured = await configure(ann, { finalMode: kind });
     const started = await start(ann);
     if (configured || started) throw new Error(`could not start the "${kind}" game: ${configured ?? started}`);
@@ -414,8 +415,10 @@ async function finalVariants(): Promise<void> {
     const secretsDiffer = kind !== 'secret' || new Set(seats.map((p) => p.priv?.todo[0]?.twist?.word)).size === 3;
     const secretHidden = kind !== 'secret' || host.state?.final?.twist.word === null;
     check(`"${kind}" final round deals its rule and checks answers against it`, rightKind && followed && secretsDiffer && secretHidden);
-    for (const client of [host, ...seats]) client.socket.close();
+    await restart(host);
+    await until('lobby', () => phase(host) === 'lobby');
   }
+  for (const client of [host, ...seats]) client.socket.close();
 }
 
 async function edgeCases(): Promise<void> {
@@ -541,7 +544,8 @@ async function main(): Promise<void> {
     await serverChecks();
     await fullGame();
     await finalVariants();
-    await edgeCases();
+    // Three more rooms; skipped on a live site, where they would hit the per-address room limit.
+    if (!remote) await edgeCases();
   } catch (error) {
     failures.push(`stopped early: ${error instanceof Error ? error.message : String(error)}`);
     console.log(`  FAIL  ${failures[failures.length - 1]}`);

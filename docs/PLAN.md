@@ -1,15 +1,16 @@
 # Zingers - Game Plan
 
 An original phone-controlled party game: everyone answers silly prompts, two answers go
-head-to-head, and the room votes on the funnier one. Hosted on your own laptop over local Wi-Fi.
+head-to-head, and the room votes on the funnier one. It runs two ways: on your own laptop over
+local Wi-Fi, or on a public host (see "Hosting it online").
 
-## How it runs
+## How it runs (on a laptop)
 
 - Laptop runs `npm start` -> one Node server on port 3005.
 - Laptop (or TV via HDMI) opens `http://localhost:3005/host` -> the shared "big screen".
 - Phones open the LAN URL shown on the big screen (e.g. `http://192.168.1.20:3005`),
   enter the 4-letter room code and a name.
-- Everyone must be on the same Wi-Fi network.
+- On a laptop, everyone must be on the same Wi-Fi network.
 
 ## Game rules (v1)
 
@@ -40,13 +41,13 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
   off). The model downloads once (about 90 MB). If it is not ready, the browser's built-in
   voice takes over.
 - **Music:** original loops generated in code (`client/src/music.ts`) play in the lobby and
-  during answer timers, and duck under the narrator.
-- **Host controls:** the big screen has Skip (ends the current step early; the VIP can not
-  skip from their phone yet, only restart) and, in the lobby, a remove button on each name.
+  during answer timers, and quieten while the narrator speaks.
+- **Host controls:** the big screen has Skip (ends the current step early; the VIP has Skip
+  and Restart on their phone too) and, in the lobby, a remove button on each name.
 - **Late joiners** can join a game in progress: they vote at once and get prompts from the
   next round. In the final round they get a ballot but no answer.
 - **A/B labels** mark the two answers on the big screen and the phone. Final-round votes can
-  be undone one at a time until the last player finishes.
+  be undone one at a time until the last player finishes voting.
 - **Dropped phones:** a player who disconnects is waited for 12 seconds before the game moves
   on without them, so a locked screen or Wi-Fi blip does not end a vote early.
 
@@ -56,7 +57,7 @@ head-to-head, and the room votes on the funnier one. Hosted on your own laptop o
 server/index.ts    Express + Socket.IO, room registry, broadcasts state per socket
 server/game.ts     Game state machine (phases, timers, answers, votes)
 server/scoring.ts  Pure scoring + pairing functions (unit tested)
-server/prompts.ts  Loads prompts/prompts.json fresh each game
+server/prompts.ts  Loads the packs in prompts/packs/ (list remembered for 3 seconds)
 shared/types.ts    Types shared by server and client (socket events, state views)
 client/src/        React app: /host = big screen, / = phone controller
 prompts/packs/*.json  Prompt packs; {name} is replaced with a random player
@@ -67,7 +68,7 @@ scripts/bots.ts       Fake players: npm run bots -- CODE 10 start
 
 The server is authoritative. It sends every socket a `PublicState` (what the big screen
 shows) and each phone a `PrivateState` (its own prompts, whether it can vote). Authors stay
-hidden until results. Players reconnect by an id stored in the phone's localStorage.
+hidden until results. Players reconnect with a private token stored in the phone's localStorage.
 
 Phases: `lobby -> answering -> (voting -> matchupResult) x N -> roundScores -> round 2 ...
 -> finalAnswering -> finalVoting -> finalResult -> gameOver`.
@@ -109,7 +110,8 @@ screen pings `/api/health` every few minutes so a game in progress keeps it awak
 
 ## Roadmap (ideas to build together)
 
+1. A room lock, and removing a player mid-game (needed before sharing with strangers)
 2. Audience mode (players beyond 10 vote but don't answer)
-3. Custom prompt packs picked in the lobby, and a prompt-writing screen
+3. A prompt-writing screen
 4. Settings in the lobby: timers, rounds, family-friendly filter
-5. Pause, and removing a player mid-game
+5. Pause

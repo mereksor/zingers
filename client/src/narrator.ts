@@ -54,6 +54,8 @@ class BrowserVoice implements VoiceEngine {
     if (this.voice) utterance.voice = this.voice;
     utterance.rate = 1.08;
     utterance.pitch = 1.1;
+    utterance.onstart = () => duckMusic(true);
+    utterance.onend = utterance.onerror = () => duckMusic(false);
     window.speechSynthesis.speak(utterance);
   }
 
@@ -66,13 +68,21 @@ const CLIP_CACHE_LIMIT = 120;
 const SPEECH_LEVEL = 1.25;
 const clips = new Map<string, Promise<AudioBuffer>>();
 
+// After the server says it has no voice, stop asking for a minute: on the hosted site it
+// never has one, and a failed request before every line is what made the narrator lag.
+let neuralRetryAt = 0;
+
 function fetchClip(ctx: AudioContext, text: string): Promise<AudioBuffer> {
   const cached = clips.get(text);
   if (cached) return cached;
+  if (Date.now() < neuralRetryAt) return Promise.reject(new Error('voice unavailable'));
   const clip = fetch(`/api/tts?text=${encodeURIComponent(text)}`)
     .then((response) => {
       // 503 means the model is still loading or missing; the caller falls back to the browser voice.
-      if (!response.ok) throw new Error(`voice unavailable (${response.status})`);
+      if (!response.ok) {
+        neuralRetryAt = Date.now() + 60_000;
+        throw new Error(`voice unavailable (${response.status})`);
+      }
       return response.arrayBuffer();
     })
     .then((data) => ctx.decodeAudioData(data));

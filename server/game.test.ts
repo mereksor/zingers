@@ -523,6 +523,18 @@ describe('Dropped phones, restart and rename', () => {
     expect(open.join('Ann', tokenOf.get(openIds[0] as string) ?? null)).toMatchObject({ ok: true, playerId: openIds[0] });
   });
 
+  it('deals the next round only to players who are still here', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
+    game.start(ids[0] as string);
+    const gone = ids[3] as string;
+    game.disconnect(gone);
+    vi.advanceTimersByTime(timing.graceMs + 10);
+    while (game.round === 1) game.skip(null);
+    expect(game.phase).toBe('answering');
+    expect(game.privateState(gone).todo).toHaveLength(0);
+    for (const id of ids.slice(0, 3)) expect(game.privateState(id).todo).toHaveLength(2);
+  });
+
   it('removes a player between games only', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
     expect(game.kick(ids[3] as string)).toBeNull();

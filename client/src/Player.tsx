@@ -8,7 +8,8 @@ import { useWakeLock } from './wake';
 const SESSION_KEY = 'zingers-player';
 const MAX_ANSWER_LENGTH = 80;
 const MAX_NAME_LENGTH = 12;
-const REJOIN_ATTEMPTS = 6;
+// Kept low on purpose: each failed try counts as a wrong room code on the server (WRONG_CODE_BURST).
+const REJOIN_ATTEMPTS = 2;
 const REJOIN_DELAY_MS = 1500;
 
 interface Session {
@@ -99,17 +100,26 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
   );
 }
 
-function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }): ReactElement {
+function AnswerForm({ todo, remaining, seconds }: { todo: PromptTodo; remaining: number; seconds: number | null }): ReactElement {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const twist = todo.twist;
   const obeys = twist ? followsTwist(text, twist) : true;
 
-  const submit = (event: FormEvent): void => {
-    event.preventDefault();
+  const send = (): void => {
     sendAction((ack) => socket.emit('player:answer', { promptId: todo.promptId, text }, ack), setError);
   };
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    send();
+  };
+  // Time is nearly up: send what is typed, so a half-written answer is not lost as a blank.
+  const lastSecond = seconds === 1 && text.trim() !== '';
+  useEffect(() => {
+    if (lastSecond) send();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSecond]);
 
   return (
     <form className="panel" onSubmit={submit}>
@@ -130,6 +140,13 @@ function AnswerForm({ todo, remaining }: { todo: PromptTodo; remaining: number }
         placeholder="Your funniest answer"
         rows={3}
         enterKeyHint="send"
+        // The phone keyboard's send key arrives as Enter; without this it only adds a line.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            if (text.trim()) send();
+          }
+        }}
         className="input"
         autoFocus
       />
@@ -288,7 +305,17 @@ function RestartControl(): ReactElement {
   );
 }
 
-function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: PrivateState; onRenamed: (name: string) => void }): ReactElement {
+function PlayerScreen({
+  state,
+  priv,
+  seconds,
+  onRenamed,
+}: {
+  state: PublicState;
+  priv: PrivateState;
+  seconds: number | null;
+  onRenamed: (name: string) => void;
+}): ReactElement {
   const me = state.players.find((p) => p.id === priv.playerId);
   // Shown above the vote buttons when a tap fails, so a failed vote is never silent.
   const [voteProblem, setVoteProblem] = useState<string | null>(null);
@@ -326,11 +353,17 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
       const next = priv.todo[0];
       return next ? (
         // Keyed so the text box resets when the next prompt arrives.
-        <AnswerForm key={next.promptId} todo={next} remaining={priv.todo.length} />
+        <AnswerForm key={next.promptId} todo={next} remaining={priv.todo.length} seconds={seconds} />
       ) : (
         <Waiting
           title={priv.inRound ? 'Answers in!' : "You're in!"}
-          detail={priv.inRound ? 'Waiting on everyone else' : 'You joined mid-round. You can vote now, and you get prompts next round.'}
+          detail={
+            priv.inRound
+              ? 'Waiting on everyone else'
+              : state.phase === 'finalAnswering'
+                ? 'You joined for the final round. You can vote once the answers are in.'
+                : 'You joined mid-round. You can vote now, and you get prompts next round.'
+          }
         />
       );
     }
@@ -356,7 +389,19 @@ function PlayerScreen({ state, priv, onRenamed }: { state: PublicState; priv: Pr
     }
     case 'finalVoting': {
       if (!state.final) return <Waiting title="Hang tight" />;
-      if (priv.votesLeft === 0) return <Waiting title="Votes locked in" />;
+      if (priv.votesLeft === 0) {
+        return (
+          <div className="panel panel-center">
+            <h2 className="phone-prompt">Votes locked in</h2>
+            {/* Still offered here: the last vote is the one most often mis-tapped. */}
+            {priv.finalVotes.length > 0 ? (
+              <button className="button-quiet" onClick={() => sendAction((ack) => socket.emit('player:finalUnvote', ack), setVoteProblem)}>
+                Undo last vote
+              </button>
+            ) : null}
+          </div>
+        );
+      }
       return (
         <div className="panel vote-list">
           <h2 className="phone-prompt">{state.final.prompt}</h2>
@@ -506,9 +551,12 @@ export function Player(): ReactElement {
             ) : null}
             <span>{(me?.score ?? 0).toLocaleString()} pts</span>
           </header>
-          <PlayerScreen state={state} priv={priv} onRenamed={onRenamed} />
+          <PlayerScreen state={state} priv={priv} seconds={seconds} onRenamed={onRenamed} />
           {me?.isVip && state.phase !== 'lobby' && state.phase !== 'gameOver' ? (
             <footer className="phone-footer">
+              <button className="button-quiet" onClick={() => sendAction((ack) => socket.emit('room:skip', ack), () => undefined)}>
+                Skip
+              </button>
               <RestartControl />
             </footer>
           ) : null}

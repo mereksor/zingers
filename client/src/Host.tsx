@@ -531,7 +531,10 @@ export function Host(): ReactElement {
         <span className="host-brand">
           {inGame ? (
             <>
-              Zingers <span className="host-code">Room {state.code}</span>
+              Zingers{' '}
+              <span className="host-code">
+                Room {state.code} at {state.joinUrl.replace(/^https?:\/\//, '')}
+              </span>
             </>
           ) : null}
         </span>
@@ -550,7 +553,7 @@ export function Host(): ReactElement {
             </button>
           ) : null}
           <button className="sound-toggle" onClick={toggleMusic} aria-pressed={musicOn}>
-            {musicOn ? 'Music on' : 'Music off'}
+            {musicOn && soundOn ? 'Music on' : 'Music off'}
           </button>
           <button
             // Only nudge in the lobby; mid-game a pulsing button would fight the timer for attention.

@@ -42,7 +42,8 @@ const ROOM_BURST = { limit: 8, windowMs: 10 * 60_000 };
 /** New rooms across all visitors, as a backstop if per-address counting is ever fooled. */
 const ROOM_BURST_GLOBAL = { limit: 40, windowMs: 60_000 };
 /** Wrong room codes one address may try, so codes cannot be found by guessing. */
-// Sized so a household's phones retrying after a server restart do not trip it.
+// Each phone makes up to 3 silent rejoin tries after a restart (REJOIN_ATTEMPTS in Player.tsx),
+// so 10 phones on one Wi-Fi make 30: under this limit. Change the two together.
 const WRONG_CODE_BURST = { limit: 40, windowMs: 5 * 60_000 };
 /** Messages one address may send per window across all its connections, and how many connections it may hold. */
 const VISITOR_BURST = { limit: 2000, windowMs: 5_000 };
@@ -409,6 +410,8 @@ io.on('connection', (socket) => {
       }
       // And the other way round: a phone that becomes a big screen gives up its seat.
       releaseSeat();
+      // A screen that opens another room lets go of the last one, or it would hold both forever.
+      if (socket.data.isHost && socket.data.code && socket.data.code !== room.game.code) void socket.leave(socket.data.code);
       socket.data.code = room.game.code;
       socket.data.isHost = true;
       void socket.join(room.game.code);
