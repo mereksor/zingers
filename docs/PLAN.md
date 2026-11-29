@@ -44,6 +44,11 @@ local Wi-Fi, or on a public host (see "Hosting it online").
   during answer timers, and quieten while the narrator speaks.
 - **Host controls:** the big screen has Skip (ends the current step early; the VIP has Skip
   and Restart on their phone too) and, in the lobby, a remove button on each name.
+- **Keeping people out:** the big screen can lock the room (nobody new joins; players already
+  in can come back) and remove a player at any time. A removed player's phone cannot rejoin
+  with its old seat. Going back to the lobby unlocks the room.
+- **Phones show results too** (each matchup, the scores, the final round), so someone playing
+  from another room can follow. The join page has a short "How to play".
 - **Late joiners** can join a game in progress: they vote at once and get prompts from the
   next round. In the final round they get a ballot but no answer.
 - **A/B labels** mark the two answers on the big screen and the phone. Final-round votes can
@@ -110,8 +115,7 @@ screen pings `/api/health` every few minutes so a game in progress keeps it awak
 
 ## Roadmap (ideas to build together)
 
-1. A room lock, and removing a player mid-game (needed before sharing with strangers)
-2. Audience mode (players beyond 10 vote but don't answer)
-3. A prompt-writing screen
-4. Settings in the lobby: timers, rounds, family-friendly filter
-5. Pause
+1. Audience mode (players beyond 10 vote but don't answer)
+2. A prompt-writing screen
+3. Settings in the lobby: timers, rounds, family-friendly filter
+4. Pause

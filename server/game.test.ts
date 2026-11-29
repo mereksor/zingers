@@ -535,13 +535,38 @@ describe('Dropped phones, restart and rename', () => {
     for (const id of ids.slice(0, 3)) expect(game.privateState(id).todo).toHaveLength(2);
   });
 
-  it('removes a player between games only', () => {
+  it('removes a player for good, in the lobby or mid-game', () => {
     const { game, ids } = setup(['Ann', 'Bo', 'Cy', 'Dee']);
-    expect(game.kick(ids[3] as string)).toBeNull();
+    const dee = ids[3] as string;
+    expect(game.kick(dee)).toBeNull();
     expect(game.publicState().players.map((p) => p.name)).toEqual(['Ann', 'Bo', 'Cy']);
     expect(game.kick('nobody')).toMatch(/already left/);
+    // The removed phone still holds its token; it must not get back in with it.
+    expect(game.join('Dee', tokenOf.get(dee) ?? null)).toEqual({ ok: false, error: 'You were removed from this room.' });
+
     game.start(ids[0] as string);
-    expect(game.kick(ids[2] as string)).toMatch(/between games/);
+    const cy = ids[2] as string;
+    answerAll(game, [ids[0] as string, ids[1] as string]);
+    expect(game.phase).toBe('answering');
+    // Mid-game: the round stops waiting on them at once, and they cannot return.
+    expect(game.kick(cy)).toBeNull();
+    expect(game.phase).not.toBe('answering');
+    expect(game.join('Cy', tokenOf.get(cy) ?? null).ok).toBe(false);
+  });
+
+  it('locks the room to newcomers but not to players coming back', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    expect(game.setLocked(ids[1] as string, true)).toMatch(/VIP/);
+    expect(game.setLocked(null, true)).toBeNull();
+    expect(game.publicState().locked).toBe(true);
+    expect(game.join('Stranger', null)).toEqual({ ok: false, error: 'This room is locked. Ask the host to unlock it.' });
+    game.start(ids[0] as string);
+    game.disconnect(ids[1] as string);
+    expect(game.join('Bo', tokenOf.get(ids[1] as string) ?? null)).toMatchObject({ ok: true, playerId: ids[1] });
+    // Going back to the lobby reopens it.
+    game.restart(null);
+    expect(game.publicState().locked).toBe(false);
+    expect(game.join('Stranger', null).ok).toBe(true);
   });
 
   // 40 whole games; given room so a busy machine does not turn slowness into a failure.

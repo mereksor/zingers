@@ -125,6 +125,7 @@ const rename = (c: Client, name: string): Promise<Problem> => act((ack) => c.soc
 const skip = (c: Client): Promise<Problem> => act((ack) => c.socket.emit('room:skip', ack));
 const restart = (c: Client): Promise<Problem> => act((ack) => c.socket.emit('room:restart', ack));
 const kick = (c: Client, playerId: string): Promise<Problem> => act((ack) => c.socket.emit('room:kick', playerId, ack));
+const lock = (c: Client, locked: boolean): Promise<Problem> => act((ack) => c.socket.emit('room:lock', locked, ack));
 const configure = (c: Client, settings: { packId?: string; finalMode?: TwistKind | 'random' }): Promise<Problem> =>
   act((ack) => c.socket.emit('room:settings', settings, ack));
 
@@ -326,6 +327,33 @@ async function fullGame(): Promise<void> {
     host.state?.matchup?.total === host.state?.players.length,
     `${host.state?.matchup?.total} matchups for ${host.state?.players.length} players`,
   );
+
+  console.log('\nKeeping people out');
+  const unwanted = seats.find((p) => p.name === 'Mallory');
+  if (!unwanted) throw new Error('the uninvited player is missing');
+  check('the big screen removes a player in the middle of a game', (await kick(host, unwanted.id)) === null);
+  await until('removed phone is told', () => unwanted.kicked);
+  const sneakBack = await connect();
+  const again = await joinRoom(sneakBack, claim.code, 'Mallory', unwanted.token);
+  check('a removed player cannot get back in with their old seat', !again.ok && /removed/.test(again.error));
+  seats.splice(seats.indexOf(unwanted), 1);
+  check('a phone that is not the VIP cannot lock the room', /VIP/.test((await lock(other, true)) ?? ''));
+  check('the big screen locks the room', (await lock(host, true)) === null);
+  const outsider = await joinRoom(sneakBack, claim.code, 'Outsider', null);
+  check('nobody new can join a locked room', !outsider.ok && /locked/.test(outsider.error));
+  bo.socket.disconnect();
+  await until('drop shown', () => host.state?.players.find((p) => p.id === bo.id)?.connected === false);
+  const boAgain = await connect();
+  const boBack = await joinRoom(boAgain, claim.code, 'Bo', bo.token);
+  check('a player already in the game can still come back to a locked room', boBack.ok && boBack.playerId === bo.id);
+  Object.assign(bo, { socket: boAgain.socket });
+  boAgain.socket.on('state', (next) => {
+    bo.state = next;
+  });
+  boAgain.socket.on('private', (next) => {
+    bo.priv = next;
+  });
+  sneakBack.socket.close();
   await skipTo(host, 'finalAnswering');
 
   console.log('\nFinal round');
@@ -365,6 +393,7 @@ async function fullGame(): Promise<void> {
   check('a phone that is not the VIP cannot restart', /VIP/.test((await restart(other)) ?? ''));
   check('the VIP sends everyone back to the lobby', (await restart(vip)) === null);
   await until('lobby', () => phase(host) === 'lobby');
+  check('going back to the lobby unlocks the room', host.state?.locked === false);
   check('players stay in the room with scores reset', (host.state?.players.length ?? 0) >= 4 && host.state?.players.every((p) => p.score === 0) === true);
   check('the chosen pack is remembered for the rematch', host.state?.settings.packId === 'food');
   check('names can be changed again', (await rename(bo, 'Bo')) === null);

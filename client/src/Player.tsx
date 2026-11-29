@@ -93,6 +93,16 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
       <button className="button" disabled={code.length !== 4 || !name.trim()}>
         Join
       </button>
+      <details className="how-to">
+        <summary>How to play</summary>
+        <ol>
+          <li>One person opens the big screen on a TV or laptop. Everyone else joins here with the code it shows.</li>
+          <li>Each round your phone gives you two prompts. Type the funniest answer you can.</li>
+          <li>Two answers go head to head on the big screen. Vote for your favourite. You cannot vote on your own.</li>
+          <li>The final round has a twist, such as a word everyone must sneak in. Most points wins.</li>
+        </ol>
+        <p>3 to 10 players. A game takes about 10 minutes.</p>
+      </details>
       <p className="host-link">
         Running the game? Open the <a href="/host">big screen</a> on a TV or laptop.
       </p>
@@ -278,6 +288,49 @@ function SettingsPicker({ state }: { state: PublicState }): ReactElement {
   );
 }
 
+/**
+ * The results, on the phone too. Someone playing from another room (the game can be
+ * hosted online) cannot see the big screen, and "eyes on the big screen" told them nothing.
+ */
+function PhoneResults({ state, myId }: { state: PublicState; myId: string }): ReactElement {
+  const nameOf = (id: string | null): string => state.players.find((p) => p.id === id)?.name ?? '???';
+  const answers =
+    state.phase === 'matchupResult'
+      ? (state.matchup?.answers ?? [])
+      : state.phase === 'finalResult'
+        ? [...(state.final?.answers ?? [])].sort((a, b) => (b.points ?? 0) - (a.points ?? 0))
+        : [];
+  const ranked = [...state.players].sort((a, b) => b.score - a.score);
+
+  return (
+    <div className="panel">
+      {state.phase === 'roundScores' ? (
+        <h2 className="phone-prompt">Scores after round {state.round}</h2>
+      ) : (
+        <h2 className="phone-prompt">{state.matchup?.prompt ?? state.final?.prompt}</h2>
+      )}
+      <ul className="phone-results">
+        {state.phase === 'roundScores'
+          ? ranked.map((p) => (
+              <li key={p.id} className={p.id === myId ? 'phone-results-me' : ''}>
+                <span>{p.name}</span>
+                <strong>{p.score.toLocaleString()}</strong>
+              </li>
+            ))
+          : answers.map((answer, i) => (
+              <li key={i} className={answer.authorId === myId ? 'phone-results-me' : ''}>
+                <span>
+                  {answer.text || '(no answer)'}
+                  <small>{nameOf(answer.authorId)}</small>
+                </span>
+                <strong>+{(answer.points ?? 0).toLocaleString()}</strong>
+              </li>
+            ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Mid-game restart for the VIP. Two taps, so a thumb slip cannot end the game. */
 function RestartControl(): ReactElement {
   const [arming, setArming] = useState(false);
@@ -444,7 +497,7 @@ function PlayerScreen({
     case 'matchupResult':
     case 'roundScores':
     case 'finalResult':
-      return <Waiting title="Eyes on the big screen" detail={`Your score: ${(me?.score ?? 0).toLocaleString()}`} />;
+      return <PhoneResults state={state} myId={priv.playerId} />;
   }
 }
 
@@ -520,7 +573,7 @@ export function Player(): ReactElement {
       setSession(null);
       setJoined(false);
       setRejoining(false);
-      setError('You were removed from the room. You can join again.');
+      setError('You were removed from the room.');
     };
     socket.on('connect', rejoin);
     socket.on('kicked', onKicked);

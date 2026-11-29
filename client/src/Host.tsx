@@ -190,6 +190,7 @@ function Lobby({ state }: { state: PublicState }): ReactElement {
           ? `Waiting for ${missing} more player${missing === 1 ? '' : 's'} (${state.minPlayers} to ${state.maxPlayers})`
           : `${vip?.name ?? 'The VIP'} can start the game from their phone`}
       </p>
+      {state.locked ? <p className="hint">The room is locked. Nobody new can join until you unlock it.</p> : null}
     </div>
   );
 }
@@ -287,7 +288,7 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
         <>
           <TwistBanner twist={final.twist} />
           <p className="hint">Break the rule and each vote you get is worth half.</p>
-          <PlayerChips players={state.players} showDone />
+          <PlayerChips players={state.players} showDone removable />
         </>
       ) : (
         <>
@@ -342,7 +343,7 @@ function Screen({ state }: { state: PublicState }): ReactElement | null {
           <p className="hint">
             {state.players.filter((p) => p.done).length} of {state.players.length} players are done
           </p>
-          <PlayerChips players={state.players} showDone />
+          <PlayerChips players={state.players} showDone removable />
         </div>
       );
     case 'voting':
@@ -398,7 +399,8 @@ function sceneKey(state: PublicState): string {
 /** The room this tab hosts and the private key that proves it, kept for refreshes and reconnects. */
 function loadClaim(): HostClaim | null {
   try {
-    const parsed = JSON.parse(sessionStorage.getItem(HOST_CLAIM_KEY) ?? 'null') as Partial<HostClaim> | null;
+    // localStorage, not sessionStorage: closing the tab by mistake must not orphan a game in progress.
+    const parsed = JSON.parse(localStorage.getItem(HOST_CLAIM_KEY) ?? 'null') as Partial<HostClaim> | null;
     return parsed && typeof parsed.code === 'string' && typeof parsed.key === 'string' ? { code: parsed.code, key: parsed.key } : null;
   } catch {
     return null;
@@ -443,7 +445,7 @@ function RestartButton(): ReactElement {
 
   return (
     <button className={`sound-toggle ${arming ? 'restart-armed' : ''}`} onClick={click}>
-      {arming ? 'Click again to restart' : 'Restart game'}
+      {arming ? 'Click again' : 'Restart'}
     </button>
   );
 }
@@ -477,7 +479,7 @@ export function Host(): ReactElement {
       socket.emit('host:create', loadClaim(), (claim) => {
         // Null means the server would not open a room (full, or too many from this address).
         setRefused(claim === null);
-        if (claim) sessionStorage.setItem(HOST_CLAIM_KEY, JSON.stringify(claim));
+        if (claim) localStorage.setItem(HOST_CLAIM_KEY, JSON.stringify(claim));
       });
     };
     socket.on('connect', claimRoom);
@@ -523,7 +525,7 @@ export function Host(): ReactElement {
   };
 
   const inGame = state !== null && state.phase !== 'lobby';
-  const soundLabel = !soundOn ? 'Sound off' : unlocked ? 'Sound on' : 'Click for sound';
+  const soundLabel = !soundOn ? 'Sound off' : unlocked ? 'Sound on' : 'Tap for sound';
 
   return (
     <main className="host">
@@ -531,7 +533,6 @@ export function Host(): ReactElement {
         <span className="host-brand">
           {inGame ? (
             <>
-              Zingers{' '}
               <span className="host-code">
                 Room {state.code} at {state.joinUrl.replace(/^https?:\/\//, '')}
               </span>
@@ -546,10 +547,15 @@ export function Host(): ReactElement {
               Skip
             </button>
           ) : null}
+          {state ? (
+            <button className="sound-toggle" onClick={() => socket.emit('room:lock', !state.locked, () => undefined)} aria-pressed={state.locked}>
+              {state.locked ? 'Unlock' : 'Lock'}
+            </button>
+          ) : null}
           {inGame ? <RestartButton /> : null}
           {narrationSupported() ? (
             <button className="sound-toggle" onClick={toggleVoice} aria-pressed={voiceOn}>
-              {voiceOn ? 'Narrator on' : 'Narrator off'}
+              {voiceOn ? 'Voice on' : 'Voice off'}
             </button>
           ) : null}
           <button className="sound-toggle" onClick={toggleMusic} aria-pressed={musicOn}>

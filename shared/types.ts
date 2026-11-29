@@ -85,6 +85,8 @@ export interface PublicState {
   matchup: MatchupView | null;
   final: FinalView | null;
   settings: GameSettings;
+  /** When true, nobody new can join: only players already in the room can come back. */
+  locked: boolean;
   packs: PackInfo[];
   joinUrl: string;
   minPlayers: number;
@@ -163,6 +165,8 @@ export interface ClientToServerEvents {
   'room:settings': (settings: Partial<GameSettings>, ack: Ack) => void;
   /** Removes a player between games. Big screen only. */
   'room:kick': (playerId: string, ack: Ack) => void;
+  /** Closes or reopens the room to new players. Big screen or VIP. */
+  'room:lock': (locked: boolean, ack: Ack) => void;
   /** Back to the lobby from anywhere. Allowed for the big screen and for the VIP. */
   'room:restart': (ack: Ack) => void;
 }

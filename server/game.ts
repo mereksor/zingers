@@ -109,6 +109,8 @@ export class Game {
   private graceTimers = new Set<ReturnType<typeof setTimeout>>();
   /** Whether a disconnected player's seat can be reclaimed by typing their name. Off on a public server. */
   allowNameReturn = true;
+  private locked = false;
+  private banned = new Set<string>();
 
   constructor(
     readonly code: string,
@@ -162,6 +164,7 @@ export class Game {
   join(rawName: string, token: string | null): JoinResult {
     const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
 
+    if (token && this.banned.has(token)) return { ok: false, error: 'You were removed from this room.' };
     const byToken = token ? this.players.find((p) => p.token === token) : undefined;
     // Lets someone back in by name after clearing their browser or switching phones.
     // Only among people who trust each other: on a public server a name is not proof of anything.
@@ -180,6 +183,7 @@ export class Game {
       return { ok: true, playerId: returning.id, token: returning.token };
     }
 
+    if (this.locked) return { ok: false, error: 'This room is locked. Ask the host to unlock it.' };
     if (!name) return { ok: false, error: 'Enter a name.' };
     if (this.players.length >= MAX_PLAYERS) return { ok: false, error: 'That room is full.' };
     if (this.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
@@ -230,9 +234,28 @@ export class Game {
 
   /** Removes a player from the lobby (a mistyped name, or someone who left). */
   kick(playerId: string): string | null {
-    if (this.phase !== 'lobby' && this.phase !== 'gameOver') return 'Players can only be removed between games.';
-    if (!this.hasPlayer(playerId)) return 'That player has already left.';
-    this.players = this.players.filter((p) => p.id !== playerId);
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player) return 'That player has already left.';
+    // Their phone still holds this token; without the ban it would walk straight back in.
+    this.banned.add(player.token);
+    if (this.phase === 'lobby' || this.phase === 'gameOver') {
+      this.players = this.players.filter((p) => p.id !== playerId);
+      this.onChange();
+      return null;
+    }
+    // Mid-game their answers and votes are already part of the round, so the seat stays
+    // on the scoreboard but is treated as gone for good: nothing waits on it, and
+    // later rounds are dealt without it.
+    player.connected = false;
+    player.awaySince = 0;
+    this.settleAfterDrop(playerId);
+    return null;
+  }
+
+  /** Closes the room to newcomers, or reopens it. `byId` is a player (must be the VIP) or null for the big screen. */
+  setLocked(byId: string | null, locked: boolean): string | null {
+    if (byId !== null && byId !== this.vipId) return 'Only the VIP can lock the room.';
+    this.locked = locked;
     this.onChange();
     return null;
   }
@@ -310,6 +333,8 @@ export class Game {
     this.players = this.players.filter((p) => p.connected);
     for (const p of this.players) p.score = 0;
     this.phase = 'lobby';
+    // Back in the lobby the point is to let people in again.
+    this.locked = false;
     this.round = 0;
     this.matchups = [];
     this.final = null;
@@ -747,6 +772,7 @@ export class Game {
       matchup: this.matchupView(),
       final: this.finalView(),
       settings: { ...this.settings },
+      locked: this.locked,
       packs: this.packSource(),
       minPlayers: MIN_PLAYERS,
       maxPlayers: MAX_PLAYERS,

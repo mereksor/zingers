@@ -483,6 +483,16 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('room:lock', (locked, ack) => {
+    guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
+      const room = socket.data.code ? rooms.get(socket.data.code) : undefined;
+      if (!room) reply('You are not connected to a game.');
+      else if (socket.data.isHost) reply(room.game.setLocked(null, locked === true));
+      else if (socket.data.playerId) reply(room.game.setLocked(socket.data.playerId, locked === true));
+      else reply('Only the big screen or the VIP can lock the room.');
+    });
+  });
+
   socket.on('room:kick', (playerId, ack) => {
     guarded<string | null>(ack, GENERIC_ERROR, (reply) => {
       const code = socket.data.code;
