@@ -67,7 +67,9 @@ interface Seat extends Client {
 let visitors = 0;
 function connect(address?: string): Promise<Client> {
   visitors += 1;
-  const headers = hosted ? { 'cf-connecting-ip': address ?? `198.51.100.${visitors}` } : undefined;
+  // Only for the throwaway local server. A real site sits behind Cloudflare, which
+  // rejects any request that arrives already carrying this header (it cannot be faked).
+  const headers = hosted && !remote ? { 'cf-connecting-ip': address ?? `198.51.100.${visitors}` } : undefined;
   return new Promise((resolve, reject) => {
     const socket: GameSocket = io(url, { forceNew: true, extraHeaders: headers, reconnection: false });
     const client: Client = { socket, state: null, priv: null, kicked: false };
