@@ -103,6 +103,19 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
         </ol>
         <p>3 to 10 players. A game takes about 10 minutes.</p>
       </details>
+      <details className="how-to">
+        <summary>About and privacy</summary>
+        <p>
+          Names and answers are written by the players and are not moderated. Everyone in the room sees them and the
+          big screen reads them aloud, so keep personal details out of them. The After Dark pack is for adults (18+).
+        </p>
+        <p>
+          There are no accounts, ads or tracking. Your name and answers live only in the server's memory while the
+          game runs and are never saved. Your phone keeps a random code so you can rejoin, and the server uses your
+          network address only to limit abuse.
+        </p>
+        <p>Zingers is an independent hobby project, provided as is.</p>
+      </details>
       <p className="host-link">
         Running the game? Open the <a href="/host">big screen</a> on a TV or laptop.
       </p>

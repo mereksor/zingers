@@ -59,6 +59,24 @@ const CODE_LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 
 const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 const app = express();
+// Do not advertise which server software this is.
+app.disable('x-powered-by');
+// Browser-side protections for players. The policy allows only what the game uses: its own
+// files, inline styles (React sets them), the QR code as a data image, and its own socket.
+app.use((_req, res, next) => {
+  res.set({
+    'Content-Security-Policy':
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; " +
+      "media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    // Only when hosted: a laptop on home Wi-Fi is plain http and must stay reachable that way.
+    ...(HOSTED ? { 'Strict-Transport-Security': 'max-age=15552000' } : {}),
+  });
+  next();
+});
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, rooms: rooms.size });
 });
