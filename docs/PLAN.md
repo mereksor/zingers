@@ -29,7 +29,7 @@ local Wi-Fi, or on a public host (see "Hosting it online").
   earns 150 per vote instead of 300. The VIP picks the final round in the lobby, or leaves
   it on Surprise (random, never the same twice in a row).
 - **Prompt packs:** one JSON file per pack in `prompts/packs/` (`name`, `description`,
-  `mature`, `prompts`). General is the default; School, Food, Work and After Dark (18+) are
+  `mature`, `prompts`). General is the default; School, Food, Work and Adult (18+) are
   themed. The VIP picks the pack in the lobby. Drop in a new file to add a pack, no restart.
 - Highest score wins. VIP can play again (back to lobby, new players can join).
 - **Restart:** the big screen and the VIP's phone each have a two-step Restart button that

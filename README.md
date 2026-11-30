@@ -18,7 +18,7 @@ can take up to a minute.
 5. The final round has a twist that changes each game: everyone must use the same word, or a
    secret word each, or exactly three words, or avoid one letter. Most points wins.
 
-Prompt packs: General, School, Food, Work, and After Dark (18+).
+Prompt packs: General, School, Food, Work, and Adult (18+).
 
 ## Run it on your own laptop
 
@@ -62,7 +62,7 @@ your fork. Rooms live in memory on one instance, so a restart ends games in prog
   addresses only for rate limits, in memory.
 - Names and answers are written by players and are **not moderated**. They are shown to the
   room and read aloud. The big screen can lock the room and remove a player.
-- The After Dark pack contains adult humour and is marked 18+.
+- The Adult pack contains adult humour and is marked 18+.
 - Room codes are short on purpose. Lock the room if you do not want others joining.
 
 Found a security problem? Please open an issue, or contact the repository owner privately for

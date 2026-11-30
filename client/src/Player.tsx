@@ -107,7 +107,7 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
         <summary>About and privacy</summary>
         <p>
           Names and answers are written by the players and are not moderated. Everyone in the room sees them and the
-          big screen reads them aloud, so keep personal details out of them. The After Dark pack is for adults (18+).
+          big screen reads them aloud, so keep personal details out of them. The Adult pack is for adults (18+).
         </p>
         <p>
           There are no accounts, ads or tracking. Your name and answers live only in the server's memory while the
