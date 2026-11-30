@@ -1237,6 +1237,17 @@ form.panel {
   height: 1.7em;
 }
 
+/* Head-to-head cards have room to spare, and the faces must read from a sofa. */
+.versus .answer-author .avatar {
+  width: 2.2em;
+  height: 2.2em;
+}
+
+.versus .answer-votes .avatar {
+  width: 2.5em;
+  height: 2.5em;
+}
+
 .avatar-picker {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
