@@ -14,6 +14,8 @@ export type Phase =
 export interface PlayerView {
   id: string;
   name: string;
+  /** Which doodle this player wears: an index into AVATAR_NAMES. Unique within a room. */
+  avatar: number;
   score: number;
   connected: boolean;
   isVip: boolean;
@@ -118,6 +120,8 @@ export interface JoinRequest {
   name: string;
   /** Proves a returning player is who they say. Null for a first join. */
   token: string | null;
+  /** The doodle they would like. Left out or already taken, the server picks a free one. */
+  avatar?: number | null;
 }
 
 /** What a big screen needs to get its room back: the code, and a key only it was given. */
@@ -156,6 +160,7 @@ export interface ClientToServerEvents {
   'player:vote': (choice: number, ack: Ack) => void;
   'player:finalVote': (key: string, ack: Ack) => void;
   'player:rename': (name: string, ack: Ack) => void;
+  'player:avatar': (avatar: number, ack: Ack) => void;
   /** Does nothing but reply, so a client can tell a live connection from a dead one. */
   'net:check': (ack: () => void) => void;
   'player:finalUnvote': (ack: Ack) => void;

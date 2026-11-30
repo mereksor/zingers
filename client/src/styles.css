@@ -20,6 +20,9 @@
   --cool: #3ddbd9;
   --good: #7ae582;
   --radius: 18px;
+  /* Two more blob colours for the doodle avatars, beside hot, cool, accent and good. */
+  --avatar-violet: #b39bff;
+  --avatar-orange: #ffa552;
   /* Text and marks that sit on the cream cards and inputs. */
   --points: #c2185b;
   --ink-muted: #5b5490;
@@ -530,6 +533,17 @@ ol {
 
 .stage-lobby .room-code {
   font-size: clamp(3.5rem, min(10vw, 17vh), 9rem);
+}
+
+/* Chips carry an avatar now, so ten of them need a wider row to stay at three lines. */
+.stage-lobby .chips {
+  max-width: 78ch;
+  gap: 0.45em;
+}
+
+.stage-lobby .chip {
+  padding: 0.3em 0.8em;
+  font-size: 1.05em;
 }
 
 .stage-lobby .qr {
@@ -1166,4 +1180,79 @@ form.panel {
 
 .phone-results-me {
   outline: 2px solid var(--accent);
+}
+
+/* ---- Doodle avatars ---- */
+
+.avatar {
+  /* Sized by the text around it, so it works in a chip, a scoreboard row or a headline. */
+  width: 1.5em;
+  height: 1.5em;
+  flex: none;
+  vertical-align: middle;
+}
+
+.avatar-blob {
+  fill: currentColor;
+}
+
+.avatar-line {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 3.200;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.avatar-dot {
+  fill: var(--bg);
+  stroke: none;
+}
+
+.chip .avatar,
+.answer-author .avatar,
+.phone-me .avatar {
+  margin-right: 0.4em;
+}
+
+.answer-author,
+.phone-me {
+  display: inline-flex;
+  align-items: center;
+}
+
+.answer-votes .avatar {
+  margin-left: 0.3em;
+  width: 1.7em;
+  height: 1.7em;
+}
+
+.avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 0.4rem;
+}
+
+.avatar-choice {
+  padding: 0.25rem;
+  border: 3px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  line-height: 0;
+}
+
+.avatar-choice .avatar {
+  width: 100%;
+  height: auto;
+}
+
+.avatar-choice-on {
+  border-color: var(--accent);
+}
+
+.avatar-choice:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
 }

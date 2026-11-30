@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactEle
 import type { GameSettings, JoinResult, PrivateState, PromptTodo, PublicState } from '../../shared/types';
 import { TWIST_INFO, TWIST_KINDS, followsTwist, twistRule, type FinalMode } from '../../shared/twist';
 import { sendAction, socket, useGameConnection, useSecondsLeft } from './socket';
+import { Avatar, AvatarPicker, avatarOf } from './avatars';
 import { useMood } from './mood';
 import { useWakeLock } from './wake';
 
@@ -54,13 +55,21 @@ function codeFromUrl(): string {
   return raw.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
 }
 
-function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => void; error: string | null }): ReactElement {
+function JoinForm({
+  onJoin,
+  error,
+}: {
+  onJoin: (code: string, name: string, avatar: number | null) => void;
+  error: string | null;
+}): ReactElement {
   const [code, setCode] = useState(codeFromUrl);
   const [name, setName] = useState('');
+  // Null means "surprise me": the server hands out a free doodle.
+  const [avatar, setAvatar] = useState<number | null>(null);
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    onJoin(code, name);
+    onJoin(code, name, avatar);
   };
 
   return (
@@ -89,6 +98,10 @@ function JoinForm({ onJoin, error }: { onJoin: (code: string, name: string) => v
           className="input"
         />
       </label>
+      <div className="field">
+        Your avatar
+        <AvatarPicker value={avatar} taken={[]} onPick={setAvatar} />
+      </div>
       {error ? <p className="error">{error}</p> : null}
       <button className="button" disabled={code.length !== 4 || !name.trim()}>
         Join
@@ -326,7 +339,10 @@ function PhoneResults({ state, myId }: { state: PublicState; myId: string }): Re
         {state.phase === 'roundScores'
           ? ranked.map((p) => (
               <li key={p.id} className={p.id === myId ? 'phone-results-me' : ''}>
-                <span>{p.name}</span>
+                <span className="phone-me">
+                  <Avatar id={p.avatar} />
+                  {p.name}
+                </span>
                 <strong>{p.score.toLocaleString()}</strong>
               </li>
             ))
@@ -334,7 +350,10 @@ function PhoneResults({ state, myId }: { state: PublicState; myId: string }): Re
               <li key={i} className={answer.authorId === myId ? 'phone-results-me' : ''}>
                 <span>
                   {answer.text || '(no answer)'}
-                  <small>{nameOf(answer.authorId)}</small>
+                  <small className="phone-me">
+                    <Avatar id={avatarOf(state.players, answer.authorId)} />
+                    {nameOf(answer.authorId)}
+                  </small>
                 </span>
                 <strong>+{(answer.points ?? 0).toLocaleString()}</strong>
               </li>
@@ -411,6 +430,11 @@ function PlayerScreen({
             </>
           )}
           <NameEditor current={me?.name ?? ''} onRenamed={onRenamed} />
+          <AvatarPicker
+            value={me?.avatar ?? null}
+            taken={state.players.filter((p) => p.id !== priv.playerId).map((p) => p.avatar)}
+            onPick={(avatar) => sendAction((ack) => socket.emit('player:avatar', avatar, ack), () => undefined)}
+          />
         </div>
       );
     }
@@ -505,6 +529,11 @@ function PlayerScreen({
           <p className="hint">You scored {(me?.score ?? 0).toLocaleString()}</p>
           {me?.isVip ? <VipButton label="Play again" event="room:restart" /> : <p className="hint">Waiting for the VIP to start a new game</p>}
           <NameEditor current={me?.name ?? ''} onRenamed={onRenamed} />
+          <AvatarPicker
+            value={me?.avatar ?? null}
+            taken={state.players.filter((p) => p.id !== priv.playerId).map((p) => p.avatar)}
+            onPick={(avatar) => sendAction((ack) => socket.emit('player:avatar', avatar, ack), () => undefined)}
+          />
         </div>
       );
     case 'matchupResult':
@@ -524,11 +553,13 @@ export function Player(): ReactElement {
   useMood(state?.phase);
   const [error, setError] = useState<string | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wantedAvatar = useRef<number | null>(null);
 
   const join = useCallback((code: string, name: string, token: string | null, silent: boolean, attempt = 0): void => {
     if (retry.current) clearTimeout(retry.current);
     if (silent) setRejoining(true);
-    socket.emit('player:join', { code, name, token }, (result: JoinResult) => {
+    // A returning player keeps the doodle they already have; only a first join asks for one.
+    socket.emit('player:join', { code, name, token, avatar: token ? null : wantedAvatar.current }, (result: JoinResult) => {
       if (result.ok) {
         const next: Session = { code: code.trim().toUpperCase(), name: name.trim(), playerId: result.playerId, token: result.token };
         saveSession(next);
@@ -611,7 +642,10 @@ export function Player(): ReactElement {
       {inGame ? (
         <>
           <header className="phone-bar">
-            <span>{me?.name ?? session.name}</span>
+            <span className="phone-me">
+              {me ? <Avatar id={me.avatar} /> : null}
+              {me?.name ?? session.name}
+            </span>
             {seconds !== null && state.phase !== 'gameOver' ? (
               <span className={`phone-timer ${seconds <= 10 ? 'phone-timer-low' : ''}`}>{seconds}s</span>
             ) : null}
@@ -632,7 +666,13 @@ export function Player(): ReactElement {
         // which used to flash the join form.
         <Waiting title="Getting you back in..." detail="Hang on a second" />
       ) : (
-        <JoinForm onJoin={(code, name) => join(code, name, null, false)} error={error} />
+        <JoinForm
+          onJoin={(code, name, avatar) => {
+            wantedAvatar.current = avatar;
+            join(code, name, null, false);
+          }}
+          error={error}
+        />
       )}
       {connected ? null : <div className="offline">Reconnecting...</div>}
     </main>

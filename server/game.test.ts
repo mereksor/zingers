@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Game, MAX_PLAYERS, type Timing } from './game';
 import type { FinalTwist } from '../shared/twist';
+import { AVATAR_COUNT } from '../shared/avatars';
 import { TWIST_KINDS, followsTwist } from '../shared/twist';
 import { listPacks, loadPrompts, loadWords } from './prompts';
 import { FINAL_POINTS_PER_VOTE, FINAL_POINTS_PER_VOTE_NO_WORD, pairPlayers, scoreMatchup } from './scoring';
@@ -401,6 +402,37 @@ describe('Dropped phones, restart and rename', () => {
     expect(game.phase).toBe('lobby');
     expect(game.start(ids[0] as string)).toBeNull();
     expect(game.round).toBe(1);
+  });
+
+  it('gives every player their own avatar, honouring a free choice', () => {
+    const game = new Game('TEST', () => undefined, timing, prompts, words);
+    const pick = (name: string, avatar: number | null): number => {
+      const result = game.join(name, null, avatar);
+      if (!result.ok) throw new Error(result.error);
+      return game.publicState().players.find((p) => p.id === result.playerId)?.avatar ?? -1;
+    };
+    expect(pick('Ann', 7)).toBe(7);
+    // Taken, out of range, not a whole number: each falls back to a free one instead of failing the join.
+    expect(pick('Bo', 7)).not.toBe(7);
+    expect(pick('Cy', 99)).toBeLessThan(AVATAR_COUNT);
+    expect(pick('Dee', 2.5)).toBeGreaterThanOrEqual(0);
+    for (let i = 0; i < MAX_PLAYERS - 4; i++) pick(`P${i}`, null);
+    const avatars = game.publicState().players.map((p) => p.avatar);
+    expect(new Set(avatars).size).toBe(MAX_PLAYERS);
+    expect(avatars.every((a) => Number.isInteger(a) && a >= 0 && a < AVATAR_COUNT)).toBe(true);
+  });
+
+  it('lets a player change avatar between games, but not to a taken one', () => {
+    const { game, ids } = setup(['Ann', 'Bo', 'Cy']);
+    const [ann, bo] = ids as [string, string, string];
+    const avatarOf = (id: string): number => game.publicState().players.find((p) => p.id === id)?.avatar ?? -1;
+    const free = [...Array(AVATAR_COUNT).keys()].find((i) => !ids.some((id) => avatarOf(id) === i)) as number;
+    expect(game.setAvatar(ann, avatarOf(bo))).toMatch(/already picked/);
+    expect(game.setAvatar(ann, -1)).toMatch(/does not exist/);
+    expect(game.setAvatar(ann, free)).toBeNull();
+    expect(avatarOf(ann)).toBe(free);
+    game.start(ann);
+    expect(game.setAvatar(bo, avatarOf(bo))).toMatch(/between games/);
   });
 
   it('lets players rename between games only', () => {

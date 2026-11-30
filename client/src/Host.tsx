@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import type { FinalView, HostClaim, PlayerView, PublicState } from '../../shared/types';
 import { TWIST_INFO } from '../../shared/twist';
+import { Avatar, avatarOf } from './avatars';
 import { useMusic } from './music';
 import { socket, useGameConnection, useSecondsLeft } from './socket';
 import { narrationSupported, useNarration } from './narrator';
@@ -77,6 +78,7 @@ function PlayerChips({ players, showDone, removable = false }: { players: Player
     <ul className="chips">
       {players.map((p) => (
         <li key={p.id} className={`chip ${showDone && p.done ? 'chip-done' : ''} ${p.connected ? '' : 'chip-away'}`}>
+          <Avatar id={p.avatar} />
           {p.name}
           {p.isVip && !showDone ? <span className="chip-tag">VIP</span> : null}
           {removable ? (
@@ -107,6 +109,7 @@ function Scoreboard({ players }: { players: PlayerView[] }): ReactElement {
         <li key={p.id} className={`rise ${p.score === ranked[0]?.score ? 'score-lead' : ''}`} style={stagger(ranked.length - 1 - i, 160)}>
           {/* Tied players share the rank of the first player with that score. */}
           <span className="rank">{ranked.findIndex((other) => other.score === p.score) + 1}</span>
+          <Avatar id={p.avatar} />
           <span className="score-name">{p.name}</span>
           <span className="score-points">{p.score.toLocaleString()}</span>
         </li>
@@ -225,12 +228,18 @@ function Matchup({ state }: { state: PublicState }): ReactElement | null {
               <p className={`answer-text ${lengthClass(answer.text)}`}>{answer.text || NO_ANSWER}</p>
               {revealed ? (
                 <div className="answer-meta pop">
-                  <span className="answer-author">{nameOf(state.players, answer.authorId)}</span>
+                  <span className="answer-author">
+                    <Avatar id={avatarOf(state.players, answer.authorId)} />
+                    {nameOf(state.players, answer.authorId)}
+                  </span>
                   <Points value={answer.points ?? 0} />
                   {matchup.forfeit ? null : (
                     <span className="answer-votes">
                       {answer.votes} vote{answer.votes === 1 ? '' : 's'}
-                      {answer.voterIds?.length ? `: ${answer.voterIds.map((id) => nameOf(state.players, id)).join(', ')}` : ''}
+                      {/* Who voted, as their doodles: quicker to spot from the couch than a list of names. */}
+                      {answer.voterIds?.map((id) => (
+                        <Avatar key={id} id={avatarOf(state.players, id)} label={nameOf(state.players, id)} />
+                      ))}
                     </span>
                   )}
                   {matchup.sweepIndex === i ? <span className="badge badge-sweep">Clean sweep!</span> : null}
@@ -303,7 +312,10 @@ function FinalRound({ state }: { state: PublicState }): ReactElement | null {
                 <p className="answer-text">{answer.text || NO_ANSWER}</p>
                 {revealed ? (
                   <div className="answer-meta">
-                    <span className="answer-author">{nameOf(state.players, answer.authorId)}</span>
+                    <span className="answer-author">
+                      <Avatar id={avatarOf(state.players, answer.authorId)} />
+                      {nameOf(state.players, answer.authorId)}
+                    </span>
                     <Points value={answer.points ?? 0} />
                     <span className="answer-votes">
                       {answer.votes} vote{answer.votes === 1 ? '' : 's'}

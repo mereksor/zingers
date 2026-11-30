@@ -463,7 +463,7 @@ io.on('connection', (socket) => {
         reply({ ok: false, error: 'No room with that code.' });
         return;
       }
-      const result = room.game.join(name, token);
+      const result = room.game.join(name, token, typeof req?.avatar === 'number' ? req.avatar : null);
       if (result.ok) {
         const sameSeat = socket.data.code === code && socket.data.playerId === result.playerId;
         if (!sameSeat) releaseSeat();
@@ -488,6 +488,7 @@ io.on('connection', (socket) => {
   socket.on('player:vote', (choice, ack) => withPlayer(ack, (game, id) => game.vote(id, Number(choice))));
   socket.on('player:finalVote', (key, ack) => withPlayer(ack, (game, id) => game.finalVote(id, String(key))));
   socket.on('player:rename', (name, ack) => withPlayer(ack, (game, id) => game.rename(id, String(name ?? ''))));
+  socket.on('player:avatar', (avatar, ack) => withPlayer(ack, (game, id) => game.setAvatar(id, Number(avatar))));
 
   socket.on('player:finalUnvote', (ack) => withPlayer(ack, (game, id) => game.finalUnvote(id)));
 

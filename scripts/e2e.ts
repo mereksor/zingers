@@ -194,6 +194,16 @@ async function fullGame(): Promise<void> {
   await until('rename shown', () => host.state?.players.some((p) => p.name === 'Roberto') === true);
   check('renaming to a taken name is refused', /already/.test((await rename(cy, 'ANN')) ?? ''));
 
+  const avatarOf = (c: Seat): number | undefined => host.state?.players.find((p) => p.id === c.id)?.avatar;
+  const avatars = host.state?.players.map((p) => p.avatar) ?? [];
+  check('every player has their own avatar', new Set(avatars).size === avatars.length);
+  const free = [...Array(12).keys()].find((i) => !avatars.includes(i)) ?? 0;
+  const setAvatar = (c: Client, avatar: number): Promise<Problem> => act((ack) => c.socket.emit('player:avatar', avatar, ack));
+  check('a player can pick a free avatar', (await setAvatar(bo, free)) === null);
+  await until('avatar shown', () => avatarOf(bo) === free);
+  check('a taken avatar is refused', /already/.test((await setAvatar(cy, free)) ?? ''));
+  check('an avatar that does not exist is refused', (await setAvatar(cy, 99)) !== null);
+
   check('a phone cannot remove players', (await kick(other, odd.ok ? odd.playerId : '')) !== null);
   check('the big screen removes a player', odd.ok && (await kick(host, odd.playerId)) === null);
   await until('removed phone is told', () => stranger.kicked);

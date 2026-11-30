@@ -52,7 +52,7 @@ npm run bots -- 5 start
 
 `render.yaml` deploys it to [Render](https://render.com) on the free tier: New, Blueprint, pick
 your fork. Rooms live in memory on one instance, so a restart ends games in progress.
-`docs/PLAN.md` has the details.
+`docs/PRD.md` has the details.
 
 ## Privacy and safety
 

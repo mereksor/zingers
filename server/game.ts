@@ -10,6 +10,7 @@ import type {
   PromptTodo,
   PublicState,
 } from '../shared/types.js';
+import { AVATAR_COUNT, isAvatar } from '../shared/avatars.js';
 import { TWIST_KINDS, followsTwist, type FinalTwist, type TwistKind } from '../shared/twist.js';
 import { DEFAULT_PACK, listPacks, loadPrompts, loadWords } from './prompts.js';
 import {
@@ -62,6 +63,7 @@ interface Player {
   /** Private: only this player's phone holds it, and it is what lets them rejoin. */
   token: string;
   name: string;
+  avatar: number;
   score: number;
   connected: boolean;
   /** When the player dropped. Phones blip constantly (screen lock, app switch), so a drop is not treated as leaving right away. */
@@ -161,7 +163,7 @@ export class Game {
 
   // ---- Players -------------------------------------------------------------
 
-  join(rawName: string, token: string | null): JoinResult {
+  join(rawName: string, token: string | null, wantedAvatar: number | null = null): JoinResult {
     const name = rawName.trim().slice(0, MAX_NAME_LENGTH);
 
     if (token && this.banned.has(token)) return { ok: false, error: 'You were removed from this room.' };
@@ -190,7 +192,15 @@ export class Game {
       return { ok: false, error: 'Someone already has that name.' };
     }
 
-    const player: Player = { id: randomUUID(), token: randomUUID(), name, score: 0, connected: true, awaySince: null };
+    const player: Player = {
+      id: randomUUID(),
+      token: randomUUID(),
+      name,
+      avatar: this.freeAvatar(wantedAvatar),
+      score: 0,
+      connected: true,
+      awaySince: null,
+    };
     this.players.push(player);
     // Someone arriving mid-game can vote right away and gets prompts from the next round.
     // In the final round that means a ballot but no answer of their own.
@@ -277,6 +287,29 @@ export class Game {
   /** Whether this private token belongs to a player here. Used to let known players past a join block. */
   hasToken(token: string): boolean {
     return this.players.some((p) => p.token === token);
+  }
+
+  /**
+   * The wanted doodle if nobody has it, otherwise a random free one. There are more
+   * doodles than seats, so every player in a room always gets their own.
+   */
+  private freeAvatar(wanted: number | null): number {
+    const taken = new Set(this.players.map((p) => p.avatar));
+    if (isAvatar(wanted) && !taken.has(wanted)) return wanted;
+    const free = Array.from({ length: AVATAR_COUNT }, (_, i) => i).filter((i) => !taken.has(i));
+    return free[Math.floor(Math.random() * free.length)] ?? 0;
+  }
+
+  /** Lets a player swap doodles between games, for one nobody else is wearing. */
+  setAvatar(playerId: string, avatar: number): string | null {
+    const player = this.players.find((p) => p.id === playerId);
+    if (!player) return 'You are not in this game.';
+    if (this.phase !== 'lobby' && this.phase !== 'gameOver') return 'You can change your avatar between games.';
+    if (!isAvatar(avatar)) return 'That avatar does not exist.';
+    if (this.players.some((p) => p.id !== playerId && p.avatar === avatar)) return 'Someone already picked that one.';
+    player.avatar = avatar;
+    this.onChange();
+    return null;
   }
 
   hasPlayer(playerId: string): boolean {
@@ -763,6 +796,7 @@ export class Game {
       players: this.players.map((p) => ({
         id: p.id,
         name: p.name,
+        avatar: p.avatar,
         score: p.score,
         connected: p.connected,
         isVip: p.id === vipId,
