@@ -2,12 +2,12 @@
 // list; the drawings themselves live in client/src/avatars.tsx.
 export const AVATAR_NAMES = [
   'Star',
-  'Bolt',
-  'Heart',
-  'Moon',
-  'Cloud',
-  'Flame',
-  'Crown',
+  'Toast',
+  'Monster',
+  'Alien',
+  'Poop',
+  'Pickle',
+  'Egg',
   'Ghost',
   'Cat',
   'Mushroom',

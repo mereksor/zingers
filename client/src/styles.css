@@ -1209,6 +1209,16 @@ form.panel {
   stroke: none;
 }
 
+.avatar-eye {
+  fill: #fff;
+  stroke-width: 1.8;
+}
+
+.avatar-tongue {
+  fill: var(--hot);
+  stroke-width: 1.8;
+}
+
 .chip .avatar,
 .answer-author .avatar,
 .phone-me .avatar {
