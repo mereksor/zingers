@@ -239,7 +239,8 @@ async function fullGame(): Promise<void> {
   await until('first vote', () => phase(host) === 'voting');
   const late = await seat(claim.code, 'Late');
   seats.push(late);
-  await sleep(150);
+  // Wait for the server's reply rather than a fixed pause: a live site just after a deploy can take longer.
+  await until('latecomer state', () => late.priv !== null);
   check('a latecomer joins a game in progress and can vote at once', late.priv?.canVote === true && late.priv.inRound === false);
 
   const seenTexts: string[] = [];
