@@ -1,6 +1,6 @@
 # Zingers: product requirements
 
-Status: built and live. This document describes what Zingers is, who it is for, and how it
+Status: built, live, and finished for now. Section 13 lists what is left. This document describes what Zingers is, who it is for, and how it
 behaves. The README covers how to run it.
 
 ## 1. Problem
@@ -252,9 +252,20 @@ Stack: Node, Express, Socket.IO, React, Vite, TypeScript.
 
 Not covered by automated tests: how screens look, how audio sounds, and real phones.
 
-## 13. Not built yet
+## 13. To do
+
+Not built:
 
 1. Audience mode: people beyond 10 who vote but do not answer.
 2. A screen for writing your own prompts.
 3. Lobby settings for timers and number of rounds.
 4. Pause.
+
+Not yet checked:
+
+1. A full game on real phones and a real TV, including how the avatars read from a distance.
+2. How the narrator, music and effects sound in a room.
+3. That Render passes each visitor's address (the server log line "Visitor addresses are read
+   from" says which header it uses).
+4. Avatars in the final round stay small because the cards are tight. Revisit if they are
+   hard to read.

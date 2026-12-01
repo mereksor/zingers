@@ -10,7 +10,8 @@ can take up to a minute.
 
 ## How to play
 
-1. One person opens the big screen. Everyone else joins on their phone with the 4-letter code.
+1. One person opens the big screen. Everyone else joins on their phone with the 4-letter code,
+   a name and one of twelve doodle avatars.
 2. The first player in picks a prompt pack and starts the game.
 3. Rounds 1 and 2: your phone gives you two prompts. Type the funniest answer you can.
 4. Each prompt shows two answers. Everyone who did not write one votes, and the two answers
@@ -65,8 +66,8 @@ your fork. Rooms live in memory on one instance, so a restart ends games in prog
 - The Adult pack contains adult humour and is marked 18+.
 - Room codes are short on purpose. Lock the room if you do not want others joining.
 
-Found a security problem? Please open an issue, or contact the repository owner privately for
-anything sensitive.
+Found a security problem? Please report it privately from the repository's Security tab
+("Report a vulnerability") rather than in a public issue.
 
 ## Tests
 
@@ -75,6 +76,12 @@ npm test                 # game rules and content
 npm run e2e              # plays whole games against a throwaway server
 npm run e2e -- hosted    # the same, in public-hosting mode
 ```
+
+## Status
+
+Finished for now and working. Ideas that are not built (audience mode, writing your own
+prompts in the game, timer settings, pause) are listed at the end of `docs/PRD.md`. Issues and
+forks are welcome.
 
 ## Credits and license
 
